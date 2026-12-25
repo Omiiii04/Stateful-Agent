@@ -22,11 +22,16 @@ fused = reciprocal_rank_fusion(
 )
 assert fused[0].id == "semantic"
 
+# BM25Okapi's IDF for a term in exactly half of a two-document corpus is zero.
+# Include a third unrelated document so this smoke test verifies ranking, not that edge case.
 bm25 = InMemoryBM25Retriever(
     [
         Candidate("error", "E_CONN_RESET upstream failure", "logs"),
         Candidate("database", "PostgreSQL unique constraint", "database"),
+        Candidate("cache", "Redis cache eviction policy", "cache"),
     ]
 )
-assert bm25.search("E_CONN_RESET", 1)[0].id == "error"
+bm25_hits = bm25.search("E_CONN_RESET", 1)
+assert bm25_hits, "BM25 should return a positive-scoring exact identifier match"
+assert bm25_hits[0].id == "error"
 print(f"Golden dataset validated: {len(rows)} cases; RRF and BM25 smoke-evals passed.")
