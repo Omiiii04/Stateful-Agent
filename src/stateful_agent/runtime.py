@@ -1,9 +1,10 @@
 """Production runtime assembly and resource lifecycle."""
+import os
 from dataclasses import dataclass
 
+from langgraph.checkpoint.postgres import PostgresSaver
 from openai import OpenAI
 from psycopg_pool import ConnectionPool
-from langgraph.checkpoint.postgres import PostgresSaver
 
 from .agent import build_graph
 from .retrieval import HybridRetriever
@@ -35,8 +36,6 @@ class AgentRuntime:
 
 def build_runtime() -> AgentRuntime:
     """Build the configured agent and initialize durable checkpoint storage."""
-    import os
-
     database_url = os.environ["DATABASE_URL"]
     api_key = os.environ["OPENAI_API_KEY"]
     embedding_model = os.getenv("EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5")

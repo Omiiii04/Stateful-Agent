@@ -1,7 +1,7 @@
 """FastAPI application with an explicit, testable runtime lifecycle."""
 import os
+from collections.abc import Callable
 from contextlib import asynccontextmanager
-from typing import Callable
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
