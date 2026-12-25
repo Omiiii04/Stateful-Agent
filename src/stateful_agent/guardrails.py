@@ -1,6 +1,8 @@
 """Fail-closed controls for state-changing agent tools."""
 from enum import StrEnum
+
 from pydantic import BaseModel, Field
+
 
 class ApprovalDecision(StrEnum):
     PENDING = "pending"

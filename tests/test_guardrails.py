@@ -1,5 +1,7 @@
 import pytest
+
 from stateful_agent.guardrails import ActionProposal, ApprovalDecision, may_execute
+
 
 @pytest.mark.parametrize("decision,expected", [(ApprovalDecision.PENDING,False),(ApprovalDecision.REJECTED,False),(ApprovalDecision.APPROVED,True)])
 def test_mutating_tool_requires_explicit_approval(decision, expected):

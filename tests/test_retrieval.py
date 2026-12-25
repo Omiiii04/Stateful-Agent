@@ -1,5 +1,6 @@
 from stateful_agent.retrieval import Candidate, reciprocal_rank_fusion
 
+
 def test_rrf_promotes_consensus_document():
     a, b, c = Candidate("a","502","logs"), Candidate("b","gateway","docs"), Candidate("c","misc","wiki")
     result = reciprocal_rank_fusion([[a,b],[b,c]], k=60)

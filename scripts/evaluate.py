@@ -1,6 +1,7 @@
 """Deterministic CI smoke evaluation; judge-based metrics are a follow-up integration."""
 import json
 from pathlib import Path
+
 from stateful_agent.retrieval import Candidate, reciprocal_rank_fusion
 
 rows = [json.loads(line) for line in Path("data/golden_queries.jsonl").read_text().splitlines() if line.strip()]

@@ -1,6 +1,8 @@
 from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from pydantic import BaseModel, Field
+
 
 class QueryRequest(BaseModel):
     query: str = Field(min_length=3, max_length=4000)
