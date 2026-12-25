@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "stateful-agent"
-version = "0.2.0"
+version = "0.3.0"
 description = "Hybrid-RAG stateful incident support agent"
 requires-python = ">=3.11"
 dependencies = [
@@ -20,6 +20,7 @@ dependencies = [
   "sentence-transformers>=3,<6",
   "FlagEmbedding>=1.3,<2",
   "pgvector>=0.3,<1",
+  "openai>=1.50,<3",
   "opentelemetry-api>=1.27,<2",
   "opentelemetry-sdk>=1.27,<2",
   "opentelemetry-instrumentation-fastapi>=0.48b0",

@@ -1,7 +1,12 @@
+"""FastAPI application with an explicit, testable runtime lifecycle."""
+import os
 from contextlib import asynccontextmanager
+from typing import Callable
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
+
+from .runtime import AgentRuntime, build_runtime
 
 
 class QueryRequest(BaseModel):
@@ -10,30 +15,47 @@ class QueryRequest(BaseModel):
     approval: str | None = None
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    # Inject configured retrieval/model/checkpointer adapters in deployment.
-    app.state.agent = None
-    yield
+def create_app(runtime_factory: Callable[[], AgentRuntime] | None = None) -> FastAPI:
+    factory = runtime_factory or build_runtime
 
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        app.state.runtime = None
+        app.state.agent = None
+        if os.getenv("OPENAI_API_KEY"):
+            app.state.runtime = factory()
+            app.state.agent = app.state.runtime.agent
+        try:
+            yield
+        finally:
+            if app.state.runtime is not None:
+                app.state.runtime.close()
 
-app = FastAPI(title="Stateful Incident Support Agent", version="0.1.0", lifespan=lifespan)
-
-
-@app.get("/health")
-async def health():
-    return {"status": "ok", "agent_ready": app.state.agent is not None}
-
-
-@app.post("/v1/query")
-async def query(payload: QueryRequest):
-    if app.state.agent is None:
-        return {
-            "status": "not_configured",
-            "detail": "Configure retrieval, model and Postgres checkpointer adapters.",
-        }
-    config = {"configurable": {"thread_id": payload.thread_id}}
-    return await app.state.agent.ainvoke(
-        {"query": payload.query, "approval": payload.approval or "pending"},
-        config,
+    application = FastAPI(
+        title="Stateful Incident Support Agent",
+        version="0.3.0",
+        lifespan=lifespan,
     )
+
+    @application.get("/health")
+    async def health():
+        ready = application.state.agent is not None
+        return {"status": "ok", "agent_ready": ready}
+
+    @application.post("/v1/query")
+    async def query(payload: QueryRequest):
+        if application.state.agent is None:
+            raise HTTPException(
+                status_code=503,
+                detail="Agent runtime is not configured. Set OPENAI_API_KEY and DATABASE_URL.",
+            )
+        config = {"configurable": {"thread_id": payload.thread_id}}
+        return await application.state.agent.ainvoke(
+            {"query": payload.query, "approval": payload.approval or "pending"},
+            config,
+        )
+
+    return application
+
+
+app = create_app()
