@@ -33,7 +33,11 @@ class InMemoryBM25Retriever:
 
     def __init__(self, documents: Sequence[Candidate]):
         self.documents = list(documents)
-        self.index = BM25Okapi([tokenize(doc.text) for doc in self.documents]) if self.documents else None
+        self.index = (
+            BM25Okapi([tokenize(doc.text) for doc in self.documents])
+            if self.documents
+            else None
+        )
 
     def search(self, query: str, limit: int) -> list[Candidate]:
         if self.index is None or limit <= 0:

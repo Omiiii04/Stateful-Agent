@@ -32,7 +32,12 @@ def reciprocal_rank_fusion(
             docs.setdefault(candidate.id, candidate)
     ordered = sorted(docs, key=lambda doc_id: scores[doc_id], reverse=True)
     return [
-        Candidate(id=doc_id, text=docs[doc_id].text, source=docs[doc_id].source, score=scores[doc_id])
+        Candidate(
+            id=doc_id,
+            text=docs[doc_id].text,
+            source=docs[doc_id].source,
+            score=scores[doc_id],
+        )
         for doc_id in ordered[:limit]
     ]
 
