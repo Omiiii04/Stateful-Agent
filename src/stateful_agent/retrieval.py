@@ -11,13 +11,18 @@ class Candidate:
     source: str
     score: float = 0.0
 
+
 class Retriever(Protocol):
     def search(self, query: str, limit: int) -> list[Candidate]: ...
+
 
 class Reranker(Protocol):
     def rerank(self, query: str, candidates: list[Candidate], limit: int) -> list[Candidate]: ...
 
-def reciprocal_rank_fusion(ranked_lists: list[list[Candidate]], *, k: int = 60, limit: int = 20) -> list[Candidate]:
+
+def reciprocal_rank_fusion(
+    ranked_lists: list[list[Candidate]], *, k: int = 60, limit: int = 20
+) -> list[Candidate]:
     """Fuse ranks rather than incomparable raw scores; preserve one candidate per document ID."""
     scores: dict[str, float] = defaultdict(float)
     docs: dict[str, Candidate] = {}
@@ -26,14 +31,20 @@ def reciprocal_rank_fusion(ranked_lists: list[list[Candidate]], *, k: int = 60, 
             scores[candidate.id] += 1.0 / (k + rank)
             docs.setdefault(candidate.id, candidate)
     ordered = sorted(docs, key=lambda doc_id: scores[doc_id], reverse=True)
-    return [Candidate(id=i, text=docs[i].text, source=docs[i].source, score=scores[i]) for i in ordered[:limit]]
+    return [
+        Candidate(id=doc_id, text=docs[doc_id].text, source=docs[doc_id].source, score=scores[doc_id])
+        for doc_id in ordered[:limit]
+    ]
+
 
 class HybridRetriever:
     def __init__(self, dense: Retriever, lexical: Retriever, reranker: Reranker):
-        self.dense, self.lexical, self.reranker = dense, lexical, reranker
+        self.dense = dense
+        self.lexical = lexical
+        self.reranker = reranker
 
     def search(self, query: str, *, candidate_k: int = 20, final_k: int = 5) -> list[Candidate]:
-        dense = self.dense.search(query, candidate_k)
-        lexical = self.lexical.search(query, candidate_k)
-        fused = reciprocal_rank_fusion([dense, lexical], limit=candidate_k)
+        dense_hits = self.dense.search(query, candidate_k)
+        lexical_hits = self.lexical.search(query, candidate_k)
+        fused = reciprocal_rank_fusion([dense_hits, lexical_hits], limit=candidate_k)
         return self.reranker.rerank(query, fused, final_k)
