@@ -40,7 +40,6 @@ def test_hybrid_retrieval_rejects_empty_tenant():
         HybridRetriever(Backend(), Backend(), Reranker()).search("x", tenant_id="")
 
 
-
 def test_hybrid_retrieval_reuses_query_embedding_for_dense_backend():
     class DenseBackend:
         def __init__(self):

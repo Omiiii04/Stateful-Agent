@@ -1,3 +1,5 @@
+import pytest
+
 from stateful_agent.retrieval import Candidate
 from stateful_agent.semantic_cache import RedisSemanticCache
 
@@ -159,9 +161,5 @@ def test_semantic_cache_bounds_recent_entries():
 
 def test_semantic_cache_validates_configuration_and_embeddings():
     cache, _ = make_cache()
-    try:
+    with pytest.raises(ValueError, match="zero vector"):
         cache.get("query", [0.0, 0.0], tenant_id="tenant_a", context={})
-    except ValueError as exc:
-        assert "zero vector" in str(exc)
-    else:
-        raise AssertionError("zero-vector embeddings must be rejected")

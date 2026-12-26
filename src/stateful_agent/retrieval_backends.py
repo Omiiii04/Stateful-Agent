@@ -108,7 +108,11 @@ class PostgresVectorRetriever:
         if limit <= 0:
             return []
         metadata = _tenant_filter(tenant_id, self.metadata_filter)
-        embedding = query_embedding if query_embedding is not None else self.encoder.encode([query])[0]
+        embedding = (
+            query_embedding
+            if query_embedding is not None
+            else self.encoder.encode([query])[0]
+        )
         vector = Vector(embedding)
         with self.connection_factory() as conn:
             register_vector(conn)
