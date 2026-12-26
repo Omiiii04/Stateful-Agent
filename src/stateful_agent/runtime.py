@@ -1,6 +1,7 @@
 """Production runtime assembly and resource lifecycle."""
 import os
 from dataclasses import dataclass
+
 from langgraph.checkpoint.postgres import PostgresSaver
 from openai import OpenAI
 from psycopg_pool import ConnectionPool

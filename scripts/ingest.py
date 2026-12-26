@@ -96,7 +96,9 @@ def main() -> int:
 
     pruned = 0
     if not args.no_prune and failed == 0:
-        pruned = prune_deleted_sources(connection_factory, root, active_sources, tenant_id=args.tenant_id)
+        pruned = prune_deleted_sources(
+            connection_factory, root, active_sources, tenant_id=args.tenant_id
+        )
 
     print(
         f"Summary: discovered={len(paths)} indexed={indexed} "
