@@ -8,6 +8,7 @@ from psycopg.types.json import Jsonb
 from rank_bm25 import BM25Okapi
 from sentence_transformers import CrossEncoder, SentenceTransformer
 
+from .db_security import set_tenant_context
 from .retrieval import Candidate
 
 
@@ -67,6 +68,7 @@ class PostgresBM25Retriever:
     def search(self, query: str, limit: int, *, tenant_id: str) -> list[Candidate]:
         metadata = _tenant_filter(tenant_id, self.metadata_filter)
         with self.connection_factory() as conn, conn.cursor() as cursor:
+            set_tenant_context(cursor, tenant_id)
             cursor.execute(
                 "SELECT id, content, source FROM documents WHERE metadata @> %s::jsonb",
                 (Jsonb(metadata),),
@@ -117,6 +119,7 @@ class PostgresVectorRetriever:
         with self.connection_factory() as conn:
             register_vector(conn)
             with conn.cursor() as cursor:
+                set_tenant_context(cursor, tenant_id)
                 cursor.execute(
                     """
                     SELECT id, content, source, 1 - (embedding <=> %s) AS similarity

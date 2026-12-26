@@ -10,7 +10,7 @@ from psycopg_pool import ConnectionPool
 from redis import Redis
 
 from .agent import build_graph
-from .index_state import ensure_tenant_index_state_schema, get_tenant_index_generation
+from .index_state import get_tenant_index_generation
 from .retrieval import HybridRetriever
 from .retrieval_backends import (
     BGEEncoder,
@@ -48,9 +48,6 @@ def build_runtime() -> AgentRuntime:
     redis_client = None
     try:
         pool.open(wait=True)
-        with pool.connection() as connection:
-            ensure_tenant_index_state_schema(connection)
-
         checkpointer = PostgresSaver(pool)
         checkpointer.setup()
         embedding_model = os.getenv("EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5")

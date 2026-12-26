@@ -1,20 +1,10 @@
 """Per-tenant document-index generations used for cache invalidation."""
 
-
-def ensure_tenant_index_state_schema(connection) -> None:
-    with connection.cursor() as cursor:
-        cursor.execute(
-            """
-            CREATE TABLE IF NOT EXISTS tenant_index_state (
-                tenant_id TEXT PRIMARY KEY,
-                generation BIGINT NOT NULL DEFAULT 0 CHECK (generation >= 0),
-                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            )
-            """
-        )
+from .db_security import set_tenant_context, validate_tenant_id
 
 
 def bump_tenant_index_generation(cursor, tenant_id: str) -> None:
+    set_tenant_context(cursor, tenant_id)
     cursor.execute(
         """
         INSERT INTO tenant_index_state (tenant_id, generation)
@@ -28,7 +18,9 @@ def bump_tenant_index_generation(cursor, tenant_id: str) -> None:
 
 
 def get_tenant_index_generation(connection_factory, tenant_id: str) -> int:
+    validate_tenant_id(tenant_id)
     with connection_factory() as connection, connection.cursor() as cursor:
+        set_tenant_context(cursor, tenant_id)
         cursor.execute(
             "SELECT generation FROM tenant_index_state WHERE tenant_id = %s",
             (tenant_id,),

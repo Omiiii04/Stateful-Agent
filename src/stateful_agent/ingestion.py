@@ -11,7 +11,8 @@ from pgvector import Vector
 from pgvector.psycopg import register_vector
 from psycopg.types.json import Jsonb
 
-from .index_state import bump_tenant_index_generation, ensure_tenant_index_state_schema
+from .db_security import set_tenant_context, validate_tenant_id
+from .index_state import bump_tenant_index_generation
 
 SUPPORTED_EXTENSIONS = {".md", ".markdown", ".pdf", ".docx"}
 CHUNKER_VERSION = "char-v1"
@@ -94,24 +95,6 @@ def chunk_text(text: str, *, chunk_size: int = 1200, overlap: int = 180) -> list
     return chunks
 
 
-def _ensure_schema(conn) -> None:
-    with conn.cursor() as cursor:
-        cursor.execute(
-            """
-            CREATE TABLE IF NOT EXISTS ingestion_sources (
-                source_path TEXT PRIMARY KEY,
-                root_path TEXT NOT NULL,
-                content_hash TEXT NOT NULL,
-                embedding_model TEXT NOT NULL,
-                chunker_version TEXT NOT NULL,
-                chunk_count INTEGER NOT NULL,
-                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            )
-            """
-        )
-    ensure_tenant_index_state_schema(conn)
-
-
 def ingest_file(
     connection_factory,
     encoder: Encoder,
@@ -126,8 +109,7 @@ def ingest_file(
     force: bool = False,
 ) -> IngestionResult:
     """Atomically replace one source's chunks; unchanged sources are skipped."""
-    if not tenant_id or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", tenant_id):
-        raise ValueError("tenant_id must contain 1-128 letters, numbers, underscores or hyphens")
+    validate_tenant_id(tenant_id)
     resolved_root = root.resolve()
     if path.is_symlink():
         raise ValueError("Symbolic links are not ingested")
@@ -152,7 +134,8 @@ def ingest_file(
         raise ValueError("No extractable text found in source")
 
     with connection_factory() as conn:
-        _ensure_schema(conn)
+        with conn.cursor() as cursor:
+            set_tenant_context(cursor, tenant_id)
         register_vector(conn)
         with conn.cursor() as cursor:
             cursor.execute(
@@ -242,8 +225,8 @@ def prune_deleted_sources(
         raise ValueError("tenant_id must contain 1-128 letters, numbers, underscores or hyphens")
     root_key = root.resolve().as_posix()
     with connection_factory() as conn:
-        _ensure_schema(conn)
         with conn.cursor() as cursor:
+            set_tenant_context(cursor, tenant_id)
             cursor.execute(
                 """
                 SELECT source_path
