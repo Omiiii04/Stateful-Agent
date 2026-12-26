@@ -21,6 +21,7 @@ LOGGER = logging.getLogger("stateful_agent.ingest")
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path, help="Directory containing source documents")
+    parser.add_argument("--tenant-id", required=True, help="Tenant namespace for indexed documents")
     parser.add_argument(
         "--database-url",
         default=None,
@@ -76,13 +77,14 @@ def main() -> int:
                 encoder,
                 path,
                 root,
+                tenant_id=args.tenant_id,
                 embedding_model=args.embedding_model,
                 max_file_bytes=args.max_file_mb * 1024 * 1024,
                 chunk_size=args.chunk_size,
                 overlap=args.overlap,
                 force=args.force,
             )
-            active_sources.add(f"{root.as_posix()}::{result.source}")
+            active_sources.add(f"{args.tenant_id}::{root.as_posix()}::{result.source}")
             if result.status == "indexed":
                 indexed += 1
             else:
@@ -94,7 +96,7 @@ def main() -> int:
 
     pruned = 0
     if not args.no_prune and failed == 0:
-        pruned = prune_deleted_sources(connection_factory, root, active_sources)
+        pruned = prune_deleted_sources(connection_factory, root, active_sources, tenant_id=args.tenant_id)
 
     print(
         f"Summary: discovered={len(paths)} indexed={indexed} "
