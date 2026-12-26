@@ -61,6 +61,23 @@ def parse_mcp_tool_config(
     return allowed, parsed
 
 
+def parse_mcp_tenant_auth_tokens(raw: str) -> dict[str, str]:
+    """Parse per-tenant MCP bearer credentials supplied by the deployment."""
+    try:
+        mapping = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError("MCP_TENANT_AUTH_TOKENS must be valid JSON") from exc
+    if not isinstance(mapping, dict) or not mapping:
+        raise ValueError("MCP_TENANT_AUTH_TOKENS must be a non-empty JSON object")
+    parsed: dict[str, str] = {}
+    for tenant_id, token in mapping.items():
+        validate_tenant_id(tenant_id)
+        if not isinstance(token, str) or not token.strip() or len(token) > 4096:
+            raise ValueError("Each tenant MCP bearer token must be a non-empty string")
+        parsed[tenant_id] = token
+    return parsed
+
+
 class MCPToolRegistry:
     """Invoke only allowlisted MCP tools and persist tenant-scoped idempotency state.
 
@@ -76,6 +93,7 @@ class MCPToolRegistry:
         tenant_tool_allowlist: dict[str, set[str] | frozenset[str]],
         connection_factory: Callable,
         *,
+        tenant_auth_tokens: dict[str, str] | None = None,
         client_factory: Callable | None = None,
         read_timeout_seconds: float = 30.0,
         max_result_bytes: int = 128 * 1024,
@@ -108,18 +126,26 @@ class MCPToolRegistry:
             raise ValueError("Tenant allowlists cannot grant tools outside MCP_ALLOWED_TOOLS")
 
         self.connection_factory = connection_factory
+        self.tenant_auth_tokens = tenant_auth_tokens or {}
+        if client_factory is None and any(
+            tenant not in self.tenant_auth_tokens for tenant in self.tenant_tool_allowlist
+        ):
+            raise ValueError("Every MCP-enabled tenant must have a server bearer token")
         self.client_factory = client_factory
         self.read_timeout_seconds = read_timeout_seconds
         self.max_result_bytes = max_result_bytes
 
-    def _client_context(self):
+    def _client_context(self, tenant_id: str):
         if self.client_factory is not None:
             return self.client_factory()
         from mcp import Client
+        from mcp.client.oauth import BearerAuth
 
-        # Disable SDK-side response caching because tools can have side effects.
+        # Each tenant has a distinct server identity; disable response caching
+        # because MCP tools may have side effects.
         return Client(
             self.server_url,
+            auth=BearerAuth(self.tenant_auth_tokens[tenant_id]),
             cache=None,
             read_timeout_seconds=self.read_timeout_seconds,
         )
@@ -292,10 +318,19 @@ class MCPToolRegistry:
         self._validate_idempotency_key(idempotency_key)
         if not isinstance(arguments, dict):
             raise ValueError("MCP arguments must be a JSON object")
+        if not isinstance(tool_name, str) or not _TOOL_NAME.fullmatch(tool_name):
+            raise ValueError("Invalid MCP tool name")
         arguments_hash = self._request_hash(tool_name, arguments)
 
         tenant_tools = self.tenant_tool_allowlist.get(tenant_id, frozenset())
-        if tool_name not in self.allowed_tools or tool_name not in tenant_tools:
+        if (
+            tool_name not in self.allowed_tools
+            or tool_name not in tenant_tools
+            or (
+                self.client_factory is None
+                and tenant_id not in self.tenant_auth_tokens
+            )
+        ):
             self._record_denial(tenant_id, idempotency_key, tool_name, arguments_hash)
             raise MCPToolDenied("Tool is not enabled for this tenant")
 
@@ -309,7 +344,7 @@ class MCPToolRegistry:
             return cached_result
 
         try:
-            async with self._client_context() as client:
+            async with self._client_context(tenant_id) as client:
                 raw_result = await client.call_tool(tool_name, arguments)
             payload, is_error = self._result_payload(raw_result)
             if is_error:

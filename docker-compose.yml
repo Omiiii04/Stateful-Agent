@@ -18,6 +18,7 @@ services:
       MCP_SERVER_URL: ${MCP_SERVER_URL:-}
       MCP_ALLOWED_TOOLS: ${MCP_ALLOWED_TOOLS:-}
       MCP_TENANT_TOOL_ALLOWLIST: ${MCP_TENANT_TOOL_ALLOWLIST:-{}}
+      MCP_TENANT_AUTH_TOKENS: ${MCP_TENANT_AUTH_TOKENS:-{}}
       MCP_READ_TIMEOUT_SECONDS: ${MCP_READ_TIMEOUT_SECONDS:-30}
     depends_on:
       postgres: {condition: service_healthy}

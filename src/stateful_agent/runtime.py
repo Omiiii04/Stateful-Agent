@@ -11,7 +11,11 @@ from redis import Redis
 
 from .agent import build_graph
 from .index_state import get_tenant_index_generation
-from .mcp_tools import MCPToolRegistry, parse_mcp_tool_config
+from .mcp_tools import (
+    MCPToolRegistry,
+    parse_mcp_tenant_auth_tokens,
+    parse_mcp_tool_config,
+)
 from .retrieval import HybridRetriever
 from .retrieval_backends import (
     BGEEncoder,
@@ -173,11 +177,15 @@ def build_runtime() -> AgentRuntime:
                 os.getenv("MCP_ALLOWED_TOOLS", ""),
                 os.getenv("MCP_TENANT_TOOL_ALLOWLIST", ""),
             )
+            tenant_auth_tokens = parse_mcp_tenant_auth_tokens(
+                os.getenv("MCP_TENANT_AUTH_TOKENS", "")
+            )
             tool_registry = MCPToolRegistry(
                 mcp_server_url,
                 allowed_tools,
                 tenant_tool_allowlist,
                 pool.connection,
+                tenant_auth_tokens=tenant_auth_tokens,
                 read_timeout_seconds=float(os.getenv("MCP_READ_TIMEOUT_SECONDS", "30")),
             )
 

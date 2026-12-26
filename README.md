@@ -121,12 +121,13 @@ MCP execution is disabled by default. To enable it, configure all three values:
 MCP_SERVER_URL=https://mcp.internal.example/mcp
 MCP_ALLOWED_TOOLS=create_ticket,query_incident,restart_service
 MCP_TENANT_TOOL_ALLOWLIST={"tenant_demo":["create_ticket","query_incident"]}
+MCP_TENANT_AUTH_TOKENS={"tenant_demo":"replace-with-tenant-scoped-bearer-token"}
 MCP_READ_TIMEOUT_SECONDS=30
 ```
 
 A tool must be present in both the global allowlist and the authenticated tenant's allowlist. Tenant IDs come from the bearer API-key mapping, never from the request body. Tools outside either allowlist are denied before contacting the MCP server.
 
-An action proposal must contain a unique `idempotency_key`. State-changing proposals require the API caller to explicitly submit `approval: "approved"`; read-only proposals may set `requires_approval: false`. The proposal is accepted by `POST /v1/query`:
+An action proposal must contain a unique `idempotency_key`. Every tool proposal requires explicit approval in this phase; the request cannot disable the approval gate. The proposal is accepted by `POST /v1/query`:
 
 ```json
 {
@@ -145,4 +146,4 @@ An action proposal must contain a unique `idempotency_key`. State-changing propo
 
 The idempotency reservation is committed before the remote call. Replays with the same tenant, key and arguments return the stored result without repeating the MCP call. Reusing the key with different arguments is rejected. Failed or ambiguous calls are not automatically retried; reconcile the remote outcome before manually changing the audit row. Audit records store an argument hash and bounded result, not raw tool arguments.
 
-The audit table is tenant-scoped with PostgreSQL RLS. MCP server authentication and authorization must also be configured at the MCP server boundary; local allowlists are an additional application control, not a substitute for server-side authentication. This phase requires approval in the same request. A separate pause-and-resume approval endpoint is a follow-up phase. The agent does not yet autonomously select tools from model-generated function calls; proposals are explicitly supplied by the authenticated API caller in this phase.
+The audit table is tenant-scoped with PostgreSQL RLS. MCP server authentication and authorization must also be configured at the MCP server boundary; the registry sends a tenant-specific bearer token to the remote MCP server, while local allowlists remain an additional application control. This phase requires approval in the same request. A separate pause-and-resume approval endpoint is a follow-up phase. The agent does not yet autonomously select tools from model-generated function calls; proposals are explicitly supplied by the authenticated API caller in this phase.

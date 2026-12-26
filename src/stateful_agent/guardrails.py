@@ -1,5 +1,6 @@
 """Fail-closed controls for state-changing agent tools."""
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -19,7 +20,7 @@ class ActionProposal(BaseModel):
         max_length=128,
         pattern=r"^[A-Za-z0-9._:-]+$",
     )
-    requires_approval: bool = True
+    requires_approval: Literal[True] = True
 
 
 def may_execute(proposal: ActionProposal, decision: ApprovalDecision) -> bool:
