@@ -6,9 +6,10 @@ from fastapi import HTTPException
 from stateful_agent.tenancy import load_tenant_keys, resolve_tenant
 
 
-def test_valid_tenant_key_mapping():
+def test_valid_tenant_key_mapping(monkeypatch):
     expected = {"a" * 32: "tenant_a"}
-    assert load_tenant_keys(json.dumps(expected)) == expected
+    monkeypatch.setenv("TENANT_API_KEYS", json.dumps(expected))
+    assert load_tenant_keys() == expected
 
 
 @pytest.mark.parametrize("raw", ["not-json", "[]", '{"short":"tenant"}', '{"' + "a" * 32 + '":""}'])
