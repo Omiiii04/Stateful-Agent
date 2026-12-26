@@ -1,5 +1,11 @@
 BEGIN;
 
+CREATE TABLE IF NOT EXISTS tenant_index_state (
+    tenant_id TEXT PRIMARY KEY,
+    generation BIGINT NOT NULL DEFAULT 0 CHECK (generation >= 0),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 ALTER TABLE documents ENABLE ROW LEVEL SECURITY;
 ALTER TABLE documents FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS documents_tenant_isolation ON documents;
