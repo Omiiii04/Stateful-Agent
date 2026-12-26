@@ -1,11 +1,12 @@
 """Concrete PostgreSQL, BM25, embedding and cross-encoder adapters."""
 import re
 from collections.abc import Callable, Sequence
+from psycopg.types.json import Jsonb
 from pgvector import Vector
 from pgvector.psycopg import register_vector
 from rank_bm25 import BM25Okapi
 from sentence_transformers import CrossEncoder, SentenceTransformer
-from psycopg.types.json import Jsonb
+
 from .retrieval import Candidate
 
 

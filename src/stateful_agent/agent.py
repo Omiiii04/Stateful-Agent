@@ -1,5 +1,6 @@
 """LangGraph orchestration with tenant-scoped retrieval."""
 from typing import TypedDict
+
 from langgraph.graph import END, StateGraph
 from langgraph.types import interrupt
 from .guardrails import ActionProposal, ApprovalDecision, may_execute

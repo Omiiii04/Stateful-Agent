@@ -1,7 +1,7 @@
 """FastAPI application with authenticated tenant-scoped requests."""
-import os
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+import os
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
 from .runtime import AgentRuntime, build_runtime
