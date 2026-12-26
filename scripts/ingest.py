@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 from pathlib import Path
 
 import psycopg
@@ -49,8 +50,6 @@ def main() -> int:
     if not root.is_dir():
         raise SystemExit(f"Not a directory: {root}")
 
-    import os
-
     database_url = args.database_url or os.getenv("DATABASE_URL")
     if not database_url:
         raise SystemExit("Set DATABASE_URL or pass --database-url")
@@ -63,7 +62,10 @@ def main() -> int:
         and path.suffix.lower() in SUPPORTED_EXTENSIONS
     )
     encoder = BGEEncoder(args.embedding_model)
-    connection_factory = lambda: psycopg.connect(database_url)
+
+    def connection_factory():
+        return psycopg.connect(database_url)
+
     active_sources: set[str] = set()
     indexed = unchanged = failed = 0
 
@@ -80,7 +82,7 @@ def main() -> int:
                 overlap=args.overlap,
                 force=args.force,
             )
-            active_sources.add(result.source)
+            active_sources.add(f"{root.as_posix()}::{result.source}")
             if result.status == "indexed":
                 indexed += 1
             else:

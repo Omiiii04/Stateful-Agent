@@ -132,13 +132,14 @@ def ingest_file(
         raise ValueError(f"Unsupported file type: {resolved_path.suffix}")
     if not resolved_path.is_file():
         raise ValueError("Input is not a regular file")
+    if resolved_path.stat().st_size > max_file_bytes:
+        raise ValueError(f"File exceeds the {max_file_bytes}-byte limit")
 
     content = resolved_path.read_bytes()
-    if len(content) > max_file_bytes:
-        raise ValueError(f"File exceeds the {max_file_bytes}-byte limit")
     digest = sha256_bytes(content)
     source = resolved_path.relative_to(resolved_root).as_posix()
     root_key = resolved_root.as_posix()
+    source_key = f"{root_key}::{source}"
     text = extract_text(resolved_path, content)
     chunks = chunk_text(text, chunk_size=chunk_size, overlap=overlap)
     if not chunks:
@@ -152,15 +153,11 @@ def ingest_file(
                 SELECT content_hash, embedding_model, chunker_version
                 FROM ingestion_sources WHERE source_path = %s
                 """,
-                (source,),
+                (source_key,),
             )
             existing = cursor.fetchone()
-        if (
-            existing
-            and existing == (digest, embedding_model, CHUNKER_VERSION)
-            and not force
-        ):
-            return IngestionResult(source=source, status="unchanged", chunks=existing and 0)
+        if existing == (digest, embedding_model, CHUNKER_VERSION) and not force:
+            return IngestionResult(source=source, status="unchanged")
 
         vectors = encoder.encode(chunks)
         if len(vectors) != len(chunks):
@@ -169,7 +166,7 @@ def ingest_file(
         metadata = [
             Jsonb(
                 {
-                    "ingestion_path": source,
+                    "ingestion_path": source_key,
                     "content_hash": digest,
                     "chunk_index": index,
                     "chunk_count": len(chunks),
@@ -180,7 +177,7 @@ def ingest_file(
         ]
         rows = [
             (
-                hashlib.sha256(f"{source}:{index}:{digest}".encode()).hexdigest(),
+                hashlib.sha256(f"{source_key}:{index}:{digest}".encode()).hexdigest(),
                 source,
                 chunk,
                 metadata[index],
@@ -191,7 +188,7 @@ def ingest_file(
         with conn.cursor() as cursor:
             cursor.execute(
                 "DELETE FROM documents WHERE metadata @> %s::jsonb",
-                (Jsonb({"ingestion_path": source}),),
+                (Jsonb({"ingestion_path": source_key}),),
             )
             cursor.executemany(
                 """
@@ -219,7 +216,7 @@ def ingest_file(
                     chunk_count = EXCLUDED.chunk_count,
                     updated_at = NOW()
                 """,
-                (source, root_key, digest, embedding_model, CHUNKER_VERSION, len(chunks)),
+                (source_key, root_key, digest, embedding_model, CHUNKER_VERSION, len(chunks)),
             )
     return IngestionResult(source=source, status="indexed", chunks=len(chunks))
 
@@ -235,13 +232,13 @@ def prune_deleted_sources(connection_factory, root: Path, active_sources: set[st
                 (root_key,),
             )
             stale = {row[0] for row in cursor.fetchall()} - active_sources
-            for source in stale:
+            for source_key in stale:
                 cursor.execute(
                     "DELETE FROM documents WHERE metadata @> %s::jsonb",
-                    (Jsonb({"ingestion_path": source}),),
+                    (Jsonb({"ingestion_path": source_key}),),
                 )
                 cursor.execute(
                     "DELETE FROM ingestion_sources WHERE source_path = %s AND root_path = %s",
-                    (source, root_key),
+                    (source_key, root_key),
                 )
     return len(stale)
