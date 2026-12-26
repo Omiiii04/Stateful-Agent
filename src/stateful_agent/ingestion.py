@@ -147,6 +147,7 @@ def ingest_file(
 
     with connection_factory() as conn:
         _ensure_schema(conn)
+        register_vector(conn)
         with conn.cursor() as cursor:
             cursor.execute(
                 """
