@@ -1,0 +1,232 @@
+"""Integration tests for PostgreSQL Row-Level Security."""
+
+from __future__ import annotations
+
+import os
+import uuid
+from pathlib import Path
+
+import psycopg
+import pytest
+from psycopg.conninfo import make_conninfo
+from psycopg.types.json import Jsonb
+
+from stateful_agent.index_state import get_tenant_index_generation
+from stateful_agent.ingestion import ingest_file, prune_deleted_sources
+from stateful_agent.retrieval_backends import PostgresBM25Retriever
+
+
+@pytest.fixture(scope="module")
+def rls_database_url():
+    admin_url = os.getenv("TEST_DATABASE_URL")
+    if not admin_url:
+        pytest.skip("TEST_DATABASE_URL is not configured")
+
+    token = uuid.uuid4().hex[:12]
+    app_password = "ci-agent-app-password"
+    admin = psycopg.connect(admin_url, autocommit=True)
+    try:
+        admin.execute("CREATE EXTENSION IF NOT EXISTS vector")
+        role_exists = admin.execute(
+            "SELECT 1 FROM pg_roles WHERE rolname = 'agent_app'"
+        ).fetchone()
+        if role_exists:
+            admin.execute(
+                "ALTER ROLE agent_app WITH LOGIN PASSWORD 'ci-agent-app-password' "
+                "NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS"
+            )
+        else:
+            admin.execute(
+                "CREATE ROLE agent_app LOGIN PASSWORD 'ci-agent-app-password' "
+                "NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS"
+            )
+
+        root = Path(__file__).resolve().parents[1]
+        admin.execute((root / "infra" / "init.sql").read_text(encoding="utf-8"))
+        admin.execute(
+            (root / "infra" / "migrations" / "002_tenant_rls.sql").read_text(
+                encoding="utf-8"
+            )
+        )
+        app_url = make_conninfo(
+            admin_url,
+            user="agent_app",
+            password=app_password,
+        )
+        yield app_url, token
+    finally:
+        admin.execute("DELETE FROM documents WHERE id LIKE 'rls-it-%'")
+        admin.execute("DELETE FROM ingestion_sources WHERE source_path LIKE 'rls_it_%::%'")
+        admin.execute("DELETE FROM tenant_index_state WHERE tenant_id LIKE 'rls_it_%'")
+        admin.close()
+
+
+def _set_tenant(connection, tenant_id: str) -> None:
+    connection.execute(
+        "SELECT set_config('app.tenant_id', %s, true)",
+        (tenant_id,),
+    )
+
+
+def _insert_tenant_rows(app_url: str, tenant_id: str, token: str) -> str:
+    document_id = f"rls-it-{token}-{tenant_id}"
+    source_path = f"{tenant_id}::/tmp/{token}::runbook.md"
+    with psycopg.connect(app_url) as connection:
+        _set_tenant(connection, tenant_id)
+        connection.execute(
+            """
+            INSERT INTO documents (id, source, content, metadata)
+            VALUES (%s, %s, %s, %s)
+            """,
+            (
+                document_id,
+                "runbook.md",
+                f"E_CONN_RESET for {tenant_id}",
+                Jsonb({"tenant_id": tenant_id}),
+            ),
+        )
+        connection.execute(
+            """
+            INSERT INTO ingestion_sources
+                (source_path, root_path, content_hash, embedding_model,
+                 chunker_version, chunk_count)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            """,
+            (source_path, f"/tmp/{token}", "hash", "test", "test", 1),
+        )
+        connection.execute(
+            """
+            INSERT INTO tenant_index_state (tenant_id, generation)
+            VALUES (%s, 1)
+            ON CONFLICT (tenant_id) DO UPDATE SET generation = EXCLUDED.generation
+            """,
+            (tenant_id,),
+        )
+    return document_id
+
+
+def test_rls_is_enforced_for_non_superuser_application_role(rls_database_url):
+    app_url, _ = rls_database_url
+    with psycopg.connect(app_url) as connection:
+        role = connection.execute(
+            """
+            SELECT rolsuper, rolbypassrls
+            FROM pg_roles
+            WHERE rolname = current_user
+            """
+        ).fetchone()
+    assert role == (False, False)
+
+
+def test_rls_isolates_documents_sources_and_index_state(rls_database_url):
+    app_url, token = rls_database_url
+    tenant_a = f"rls_it_a_{token}"
+    tenant_b = f"rls_it_b_{token}"
+    document_a = _insert_tenant_rows(app_url, tenant_a, token)
+    document_b = _insert_tenant_rows(app_url, tenant_b, token)
+
+    with psycopg.connect(app_url) as connection:
+        assert connection.execute(
+            "SELECT id FROM documents WHERE id IN (%s, %s)",
+            (document_a, document_b),
+        ).fetchall() == []
+        assert connection.execute(
+            "SELECT source_path FROM ingestion_sources"
+        ).fetchall() == []
+        assert connection.execute("SELECT tenant_id FROM tenant_index_state").fetchall() == []
+
+    with psycopg.connect(app_url) as connection:
+        _set_tenant(connection, tenant_a)
+        assert connection.execute(
+            "SELECT id FROM documents WHERE id IN (%s, %s)",
+            (document_a, document_b),
+        ).fetchall() == [(document_a,)]
+        assert connection.execute(
+            "SELECT tenant_id FROM tenant_index_state"
+        ).fetchall() == [(tenant_a,)]
+        sources = connection.execute(
+            "SELECT source_path FROM ingestion_sources"
+        ).fetchall()
+        assert len(sources) == 1
+        assert sources[0][0].startswith(f"{tenant_a}::")
+
+    with psycopg.connect(app_url) as connection:
+        _set_tenant(connection, tenant_b)
+        assert connection.execute(
+            "SELECT id FROM documents WHERE id IN (%s, %s)",
+            (document_a, document_b),
+        ).fetchall() == [(document_b,)]
+
+
+def test_rls_blocks_cross_tenant_writes_and_context_is_transaction_local(rls_database_url):
+    app_url, token = rls_database_url
+    tenant_a = f"rls_it_write_a_{token}"
+    tenant_b = f"rls_it_write_b_{token}"
+
+    with psycopg.connect(app_url) as connection:
+        _set_tenant(connection, tenant_a)
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            connection.execute(
+                """
+                INSERT INTO documents (id, source, content, metadata)
+                VALUES (%s, %s, %s, %s)
+                """,
+                (
+                    f"rls-it-cross-write-{token}",
+                    "malicious.md",
+                    "must be rejected",
+                    Jsonb({"tenant_id": tenant_b}),
+                ),
+            )
+
+    with psycopg.connect(app_url) as connection:
+        current_tenant = connection.execute(
+            "SELECT current_setting('app.tenant_id', true)"
+        ).fetchone()[0]
+        assert current_tenant in (None, "")
+
+
+def test_ingestion_and_bm25_backend_use_rls_context(rls_database_url, tmp_path):
+    app_url, token = rls_database_url
+    tenant_id = f"rls_it_ingest_{token}"
+    root = tmp_path / "knowledge"
+    root.mkdir()
+    document = root / "runbook.md"
+    document.write_text(
+        "E_CONN_RESET indicates an upstream connection failure.",
+        encoding="utf-8",
+    )
+
+    class FixedEncoder:
+        def encode(self, texts: list[str]) -> list[list[float]]:
+            return [[0.01] * 384 for _ in texts]
+
+    def connection_factory():
+        return psycopg.connect(app_url)
+
+    result = ingest_file(
+        connection_factory,
+        FixedEncoder(),
+        document,
+        root,
+        tenant_id=tenant_id,
+        embedding_model="test-embedding",
+    )
+    assert result.status == "indexed"
+    assert get_tenant_index_generation(connection_factory, tenant_id) == 1
+
+    hits = PostgresBM25Retriever(connection_factory).search(
+        "E_CONN_RESET",
+        5,
+        tenant_id=tenant_id,
+    )
+    assert hits and hits[0].source == "runbook.md"
+
+    pruned = prune_deleted_sources(
+        connection_factory,
+        root,
+        set(),
+        tenant_id=tenant_id,
+    )
+    assert pruned == 1
+    assert get_tenant_index_generation(connection_factory, tenant_id) == 2
