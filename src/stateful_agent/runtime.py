@@ -13,6 +13,7 @@ from .agent import build_graph
 from .index_state import get_tenant_index_generation
 from .mcp_tools import (
     MCPToolRegistry,
+    MCPToolsUnavailable,
     parse_mcp_tenant_auth_tokens,
     parse_mcp_tool_config,
 )
@@ -37,7 +38,7 @@ class EmptyToolRegistry:
         tenant_id: str,
         idempotency_key: str,
     ) -> dict:
-        raise ValueError(f"Tool is not registered: {tool_name}")
+        raise MCPToolsUnavailable("MCP tools are not configured")
 
 
 @dataclass

@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS mcp_tool_audit (
     tool_name TEXT NOT NULL,
     arguments_hash TEXT NOT NULL CHECK (length(arguments_hash) = 64),
     status TEXT NOT NULL CHECK (status IN ('pending', 'succeeded', 'failed', 'denied')),
+    CHECK (status <> 'succeeded' OR result IS NOT NULL),
     result JSONB,
     error_code TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),

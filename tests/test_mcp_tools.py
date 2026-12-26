@@ -60,3 +60,59 @@ def test_mcp_server_requires_tls_except_loopback():
     with pytest.raises(ValueError, match="HTTPS"):
         MCPToolRegistry("http://mcp.internal.example/mcp", *kwargs)
     MCPToolRegistry("http://127.0.0.1:9000/mcp", *kwargs)
+
+
+
+def test_mcp_tool_registry_rejects_success_audit_record_without_result():
+    # Successful idempotency rows must always have a replayable response.
+    from stateful_agent.mcp_tools import MCPToolRegistry
+
+    class FakeCursor:
+        def __init__(self):
+            self.last_sql = ""
+
+        def execute(self, statement, params=None):
+            self.last_sql = statement
+
+        def fetchone(self):
+            if "INSERT INTO mcp_tool_audit" in self.last_sql:
+                return None
+            return ("create_ticket", "0" * 64, "succeeded", None)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class FakeConnection:
+        def cursor(self):
+            return FakeCursor()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    registry = MCPToolRegistry(
+        "https://mcp.example.test/mcp",
+        {"create_ticket"},
+        {"tenant_a": {"create_ticket"}},
+        FakeConnection,
+        client_factory=lambda: None,
+    )
+    from stateful_agent.mcp_tools import IdempotencyConflict
+
+    # The insert branch sees a conflict, so the status lookup must not replay NULL.
+    try:
+        registry._reserve(
+            "tenant_a",
+            "mcp-idempotency-0004",
+            "create_ticket",
+            "0" * 64,
+        )
+    except RuntimeError as exc:
+        assert "no stored result" in str(exc)
+    else:
+        raise AssertionError("A succeeded audit row with no result must fail closed")

@@ -7,7 +7,12 @@ from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
 from .guardrails import ActionProposal, ApprovalDecision
-from .mcp_tools import IdempotencyConflict, MCPToolDenied, MCPToolExecutionError
+from .mcp_tools import (
+    IdempotencyConflict,
+    MCPToolDenied,
+    MCPToolExecutionError,
+    MCPToolsUnavailable,
+)
 from .runtime import AgentRuntime, build_runtime
 from .tenancy import authenticated_tenant
 
@@ -86,6 +91,8 @@ def create_app(runtime_factory: Callable[[], AgentRuntime] | None = None) -> Fas
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except MCPToolExecutionError as exc:
             raise HTTPException(status_code=502, detail="MCP tool invocation failed") from exc
+        except MCPToolsUnavailable as exc:
+            raise HTTPException(status_code=503, detail="MCP tools are not configured") from exc
 
     return application
 

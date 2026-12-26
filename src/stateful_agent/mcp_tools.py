@@ -21,6 +21,10 @@ class MCPToolDenied(PermissionError):
     """Raised when a tenant is not allowed to invoke a tool."""
 
 
+class MCPToolsUnavailable(RuntimeError):
+    """Raised when MCP is disabled or has no configured server."""
+
+
 class IdempotencyConflict(RuntimeError):
     """Raised when an idempotency key is reused or its earlier call is unresolved."""
 
@@ -251,6 +255,8 @@ class MCPToolRegistry:
                 "Idempotency key was already used for a different request"
             )
         if status == "succeeded":
+            if stored_result is None:
+                raise RuntimeError("Successful MCP audit record has no stored result")
             return stored_result
         raise IdempotencyConflict(
             f"Previous MCP call is {status}; reconcile it before another call"
