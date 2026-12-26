@@ -139,6 +139,7 @@ def build_runtime() -> AgentRuntime:
                     tenant_id=tenant_id,
                     candidate_k=candidate_k,
                     final_k=final_k,
+                    query_embedding=query_embedding,
                 )
                 if (
                     semantic_cache is not None
