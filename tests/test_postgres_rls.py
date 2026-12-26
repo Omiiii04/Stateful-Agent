@@ -266,7 +266,6 @@ def test_ingestion_and_bm25_backend_use_rls_context(rls_database_url, tmp_path):
     assert get_tenant_index_generation(connection_factory, tenant_id) == 2
 
 
-
 class FakeMCPResult:
     is_error = False
 

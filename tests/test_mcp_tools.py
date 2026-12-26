@@ -40,13 +40,11 @@ def test_mcp_tenant_auth_tokens_are_validated():
         parse_mcp_tenant_auth_tokens("[]")
 
 
-
 def test_mcp_tenant_tokens_must_be_distinct():
     with pytest.raises(ValueError, match="distinct"):
         parse_mcp_tenant_auth_tokens(
             '{"tenant_a":"shared-token","tenant_b":"shared-token"}'
         )
-
 
 
 def test_mcp_server_requires_tls_except_loopback():
@@ -57,10 +55,10 @@ def test_mcp_server_requires_tls_except_loopback():
         {"tenant_a": {"create_ticket"}},
         lambda: None,
     )
+    auth = {"tenant_auth_tokens": {"tenant_a": "test-token"}}
     with pytest.raises(ValueError, match="HTTPS"):
-        MCPToolRegistry("http://mcp.internal.example/mcp", *kwargs)
-    MCPToolRegistry("http://127.0.0.1:9000/mcp", *kwargs)
-
+        MCPToolRegistry("http://mcp.internal.example/mcp", *kwargs, **auth)
+    MCPToolRegistry("http://127.0.0.1:9000/mcp", *kwargs, **auth)
 
 
 def test_mcp_tool_registry_rejects_success_audit_record_without_result():
@@ -102,8 +100,6 @@ def test_mcp_tool_registry_rejects_success_audit_record_without_result():
         FakeConnection,
         client_factory=lambda: None,
     )
-    from stateful_agent.mcp_tools import IdempotencyConflict
-
     # The insert branch sees a conflict, so the status lookup must not replay NULL.
     try:
         registry._reserve(

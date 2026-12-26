@@ -68,6 +68,7 @@ The CLI prints per-file status and a final summary. It returns a non-zero exit c
 | `MCP_SERVER_URL` | Optional MCP Streamable HTTP endpoint | disabled |
 | `MCP_ALLOWED_TOOLS` | Comma-separated global tool allowlist | empty |
 | `MCP_TENANT_TOOL_ALLOWLIST` | JSON mapping tenant IDs to allowed tools | `{}` |
+| `MCP_TENANT_AUTH_TOKENS` | JSON mapping tenant IDs to remote MCP bearer tokens | empty |
 | `MCP_READ_TIMEOUT_SECONDS` | MCP call timeout | `30` |
 
 ## Checks
