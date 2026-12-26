@@ -19,7 +19,7 @@ The embedding and reranker models download Hugging Face weights on first initial
 
 ```bash
 cp .env.example .env
-# Set OPENAI_API_KEY in .env
+# Set OPENAI_API_KEY, POSTGRES_ADMIN_PASSWORD and APP_DB_PASSWORD in .env
 docker compose up --build
 ```
 
@@ -32,7 +32,7 @@ Place source material in a directory and run the ingestion CLI from the project 
 
 ```bash
 pip install -e .
-export DATABASE_URL="postgresql://agent:agent@localhost:5432/agent"
+export DATABASE_URL="postgresql://agent_app:<APP_DB_PASSWORD>@localhost:5432/agent"
 python scripts/ingest.py ./knowledge
 ```
 
@@ -81,14 +81,30 @@ The 50-case golden dataset covers exact identifiers, unanswerable prompts, multi
 
 ## Tenant isolation in this branch
 
-Set TENANT_API_KEYS to a JSON object mapping long random bearer API keys to tenant IDs. The API derives tenant identity from the bearer key, namespaces checkpoint thread IDs, and applies mandatory tenant metadata filters to dense and lexical retrieval. Document ingestion requires --tenant-id; re-ingestion of legacy sources is required because untagged legacy documents are intentionally not visible to tenant retrieval. See .env.example for configuration. The current implementation is application-layer isolation only; PostgreSQL RLS, managed key rotation, audit logging, and real-PostgreSQL integration tests remain required before hardened multi-tenant production use. Redis cache namespaces include tenant identity, embedding/reranker models, retrieval limits and a per-tenant index generation. Successful ingestion and pruning increment that generation transactionally, preventing old evidence from being reused after the document index changes. Cache outages fail open: retrieval proceeds without caching.
+Set TENANT_API_KEYS to a JSON object mapping long random bearer API keys to tenant IDs. The API derives tenant identity from the bearer key, namespaces checkpoint thread IDs, and applies mandatory tenant metadata filters to dense and lexical retrieval. Document ingestion requires --tenant-id; re-ingestion of legacy sources is required because untagged legacy documents are intentionally not visible to tenant retrieval. See .env.example for configuration. PostgreSQL Row-Level Security (RLS) protects documents, ingestion-source metadata and tenant index generations. The API connects as a dedicated non-superuser, non-BYPASSRLS role; each database transaction sets a validated tenant context with SET LOCAL semantics, so pooled connections do not retain tenant state. RLS protects against accidental unscoped SQL and blocks rows or writes without the matching context. The custom tenant GUC is still set by trusted application code, so a party holding the shared database credential and arbitrary SQL access could choose another tenant context; stronger isolation against a compromised application credential requires per-tenant database identities or a trusted database-side identity mechanism. LangGraph checkpoint rows remain isolated by tenant-prefixed thread IDs rather than these document-table policies. Redis cache namespaces include tenant identity, embedding/reranker models, retrieval limits and a per-tenant index generation. Successful ingestion and pruning increment that generation transactionally, preventing old evidence from being reused after the document index changes. Cache outages fail open: retrieval proceeds without caching.
 
 ## Remaining production work
 
-- Enforce tenant identity and authorization in retrieval queries.
-- Add PostgreSQL row-level security and real-PostgreSQL tenant-isolation integration tests.
-- Integrate MCP tools with authorization, idempotency and audit records.
+- Add managed API-key rotation and an auditable key lifecycle.
+- Add tenant isolation policies for LangGraph checkpoints if checkpoint storage is moved into shared tenant-aware tables.
+- Integrate MCP tools with authorization and idempotency controls.
 - Expose a secure approval-resume endpoint for interrupted workflows.
 - Add OpenTelemetry spans and model token/cost instrumentation.
 - Add OCR for scanned PDFs and richer ingestion observability.
 - Run RAGAS/DeepEval evaluations against a labeled retrieval corpus.
+
+
+### PostgreSQL role and RLS setup
+
+For a fresh Docker volume, set unique values for `POSTGRES_ADMIN_PASSWORD` and `APP_DB_PASSWORD` in `.env`. The PostgreSQL entrypoint creates a bootstrap administrator, creates the restricted `agent_app` login, creates the application schema, and applies the RLS migration. The API and ingestion CLI use the `agent_app` URL from `DATABASE_URL`; do not run the API as the bootstrap administrator. The Compose API service receives only its required runtime variables, not the PostgreSQL bootstrap or app-role passwords as separate environment variables.
+
+For an existing database volume, initialization scripts do not run again automatically. Apply the role bootstrap and RLS migration manually as a database administrator before switching the API to the `agent_app` URL. Substitute the bootstrap administrator that owns the existing volume:
+
+```bash
+docker compose exec -e POSTGRES_USER=agent postgres \
+  bash /docker-entrypoint-initdb.d/001-create-app-role.sh
+docker compose exec postgres psql -U agent -d agent \
+  -f /docker-entrypoint-initdb.d/003-tenant-rls.sql
+```
+
+The integration suite starts a real pgvector/PostgreSQL service in GitHub Actions and verifies that the restricted application role cannot read or write another tenant's rows, including when a query omits an explicit tenant predicate.
