@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import re
 from collections.abc import Callable
@@ -105,6 +106,17 @@ class MCPToolRegistry:
             raise ValueError("MCP_SERVER_URL must be an absolute HTTP(S) URL")
         if parsed_url.username or parsed_url.password or parsed_url.fragment:
             raise ValueError("MCP_SERVER_URL must not contain credentials or a fragment")
+        host = parsed_url.hostname.lower()
+        try:
+            loopback_host = ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            loopback_host = host == "localhost"
+        if parsed_url.scheme != "https" and not loopback_host:
+            raise ValueError("MCP_SERVER_URL must use HTTPS except for loopback development hosts")
+        try:
+            parsed_url.port
+        except ValueError as exc:
+            raise ValueError("MCP_SERVER_URL contains an invalid port") from exc
         if read_timeout_seconds <= 0 or max_result_bytes <= 0:
             raise ValueError("MCP timeouts and result size limits must be positive")
 

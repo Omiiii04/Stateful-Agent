@@ -78,7 +78,10 @@ def create_app(runtime_factory: Callable[[], AgentRuntime] | None = None) -> Fas
         try:
             return await application.state.agent.ainvoke(state, config)
         except MCPToolDenied as exc:
-            raise HTTPException(status_code=403, detail="Tool is not enabled for this tenant") from exc
+            raise HTTPException(
+                status_code=403,
+                detail="Tool is not enabled for this tenant",
+            ) from exc
         except IdempotencyConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except MCPToolExecutionError as exc:
