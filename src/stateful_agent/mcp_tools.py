@@ -118,7 +118,7 @@ class MCPToolRegistry:
         if parsed_url.scheme != "https" and not loopback_host:
             raise ValueError("MCP_SERVER_URL must use HTTPS except for loopback development hosts")
         try:
-            parsed_url.port
+            _ = parsed_url.port
         except ValueError as exc:
             raise ValueError("MCP_SERVER_URL contains an invalid port") from exc
         if read_timeout_seconds <= 0 or max_result_bytes <= 0:
