@@ -13,7 +13,7 @@ from psycopg.types.json import Jsonb
 
 from stateful_agent.index_state import get_tenant_index_generation
 from stateful_agent.ingestion import ingest_file, prune_deleted_sources
-from stateful_agent.retrieval_backends import PostgresBM25Retriever
+from stateful_agent.retrieval_backends import PostgresBM25Retriever, PostgresVectorRetriever
 
 
 @pytest.fixture(scope="module")
@@ -217,12 +217,42 @@ def test_ingestion_and_bm25_backend_use_rls_context(rls_database_url, tmp_path):
     assert result.status == "indexed"
     assert get_tenant_index_generation(connection_factory, tenant_id) == 1
 
+    with connection_factory() as connection:
+        _set_tenant(connection, tenant_id)
+        for suffix, content in (
+            ("decoy-1", "Redis startup timeout in unrelated service"),
+            ("decoy-2", "PostgreSQL unique constraint failure"),
+        ):
+            connection.execute(
+                """
+                INSERT INTO documents (id, source, content, metadata)
+                VALUES (%s, %s, %s, %s)
+                """,
+                (
+                    f"rls-it-{suffix}-{token}",
+                    f"{suffix}.md",
+                    content,
+                    Jsonb({"tenant_id": tenant_id}),
+                ),
+            )
+
     hits = PostgresBM25Retriever(connection_factory).search(
         "E_CONN_RESET",
         5,
         tenant_id=tenant_id,
     )
     assert hits and hits[0].source == "runbook.md"
+
+    vector_hits = PostgresVectorRetriever(
+        connection_factory,
+        FixedEncoder(),
+    ).search_with_embedding(
+        "E_CONN_RESET",
+        5,
+        tenant_id=tenant_id,
+        query_embedding=[0.01] * 384,
+    )
+    assert vector_hits and vector_hits[0].source == "runbook.md"
 
     pruned = prune_deleted_sources(
         connection_factory,
