@@ -1,6 +1,7 @@
 import json
 
 import pytest
+
 from fastapi import HTTPException
 
 from stateful_agent.tenancy import load_tenant_keys, resolve_tenant
