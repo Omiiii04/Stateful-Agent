@@ -8,7 +8,8 @@ A software incident triage and codebase support agent using hybrid retrieval and
 - LangGraph workflow with a fail-closed approval primitive.
 - FastAPI runtime assembly with a bounded psycopg connection pool and PostgreSQL-backed LangGraph checkpointing.
 - Evidence-grounded OpenAI answer generation; retrieved content is treated as untrusted data.
-- Runtime startup is conditional on `OPENAI_API_KEY`; `/health` reports readiness and `/v1/query` returns HTTP 503 when the runtime is not configured.
+- Document ingestion for Markdown, PDF and DOCX with deterministic chunk IDs, content hashing and incremental re-indexing.
+- Atomic per-source replacement, embedding-model/chunker version tracking, and deletion pruning scoped to the ingestion root.
 - No mutating MCP tools are registered by default. A tool registry must be explicitly integrated before actions can execute.
 
 The embedding and reranker models download Hugging Face weights on first initialization. PostgreSQL adapters expect the schema in `infra/init.sql`.
@@ -24,7 +25,29 @@ docker compose up --build
 - Health: `GET http://localhost:8000/health`
 - Query: `POST http://localhost:8000/v1/query` with `{"query":"Why is the API returning E_CONN_RESET?","thread_id":"incident-001"}`
 
-The API initializes the PostgreSQL connection pool and `PostgresSaver` during application startup, runs the checkpointer schema setup, and closes the OpenAI client and pool during shutdown. If `OPENAI_API_KEY` is absent, the API remains available but unready; query requests return 503.
+## Document ingestion
+
+Place source material in a directory and run the ingestion CLI from the project environment:
+
+```bash
+pip install -e .
+export DATABASE_URL="postgresql://agent:agent@localhost:5432/agent"
+python scripts/ingest.py ./knowledge
+```
+
+Supported formats are Markdown (`.md`, `.markdown`), PDF (`.pdf`) and Word (`.docx`). The default chunk size is 1,200 characters with 180 characters of overlap; files larger than 20 MiB are rejected. PDF ingestion extracts embedded text only; scanned PDFs require a future OCR stage.
+
+The first run embeds and indexes each source. Later runs skip unchanged files using SHA-256, embedding-model and chunker-version fingerprints. Changed sources are replaced transactionally, so a failed re-index does not discard the previous version. Deleted sources are pruned only within the supplied root directory. Use `--no-prune` when the directory is a partial batch, and `--force` to re-embed unchanged sources.
+
+Useful options:
+
+```bash
+python scripts/ingest.py ./knowledge --chunk-size 1000 --overlap 150
+python scripts/ingest.py ./knowledge --force
+python scripts/ingest.py ./knowledge --no-prune
+```
+
+The CLI prints per-file status and a final summary. It returns a non-zero exit code if any source fails; in that case automatic deletion pruning is skipped to avoid treating a partial scan as intentional deletion.
 
 ## Configuration
 
@@ -53,10 +76,10 @@ The 50-case golden dataset covers exact identifiers, unanswerable prompts, multi
 
 ## Remaining production work
 
-- Add document ingestion and incremental refresh.
 - Enforce tenant identity and authorization in retrieval queries.
 - Add Redis semantic cache with tenant/model/version-aware keys.
 - Integrate MCP tools with authorization, idempotency and audit records.
 - Expose a secure approval-resume endpoint for interrupted workflows.
 - Add OpenTelemetry spans and model token/cost instrumentation.
+- Add OCR for scanned PDFs and richer ingestion observability.
 - Run RAGAS/DeepEval evaluations against a labeled retrieval corpus.
