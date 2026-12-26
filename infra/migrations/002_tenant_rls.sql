@@ -30,6 +30,13 @@ CREATE INDEX IF NOT EXISTS documents_tenant_id_idx
 CREATE INDEX IF NOT EXISTS ingestion_sources_tenant_prefix_idx
     ON ingestion_sources ((split_part(source_path, '::', 1)));
 
+-- The existing LangGraph checkpoint tables predate the restricted app role.
+-- Transfer them so PostgresSaver.setup() can apply its own schema migrations.
+ALTER TABLE IF EXISTS public.checkpoints OWNER TO agent_app;
+ALTER TABLE IF EXISTS public.checkpoint_blobs OWNER TO agent_app;
+ALTER TABLE IF EXISTS public.checkpoint_writes OWNER TO agent_app;
+ALTER TABLE IF EXISTS public.checkpoint_migrations OWNER TO agent_app;
+
 GRANT USAGE, CREATE ON SCHEMA public TO agent_app;
 GRANT SELECT, INSERT, UPDATE, DELETE
     ON TABLE documents, ingestion_sources, tenant_index_state TO agent_app;

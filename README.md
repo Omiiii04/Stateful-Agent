@@ -85,10 +85,9 @@ Set TENANT_API_KEYS to a JSON object mapping long random bearer API keys to tena
 
 ## Remaining production work
 
-- Enforce tenant identity and authorization in retrieval queries.
-- Add managed API-key rotation and audit logging.
+- Add managed API-key rotation and an auditable key lifecycle.
 - Add tenant isolation policies for LangGraph checkpoints if checkpoint storage is moved into shared tenant-aware tables.
-- Integrate MCP tools with authorization, idempotency and audit records.
+- Integrate MCP tools with authorization and idempotency controls.
 - Expose a secure approval-resume endpoint for interrupted workflows.
 - Add OpenTelemetry spans and model token/cost instrumentation.
 - Add OCR for scanned PDFs and richer ingestion observability.
@@ -97,7 +96,7 @@ Set TENANT_API_KEYS to a JSON object mapping long random bearer API keys to tena
 
 ### PostgreSQL role and RLS setup
 
-For a fresh Docker volume, set unique values for `POSTGRES_ADMIN_PASSWORD` and `APP_DB_PASSWORD` in `.env`. The PostgreSQL entrypoint creates a bootstrap administrator, creates the restricted `agent_app` login, creates the application schema, and applies the RLS migration. The API and ingestion CLI use the `agent_app` URL from `DATABASE_URL`; do not run the API as the bootstrap administrator.
+For a fresh Docker volume, set unique values for `POSTGRES_ADMIN_PASSWORD` and `APP_DB_PASSWORD` in `.env`. The PostgreSQL entrypoint creates a bootstrap administrator, creates the restricted `agent_app` login, creates the application schema, and applies the RLS migration. The API and ingestion CLI use the `agent_app` URL from `DATABASE_URL`; do not run the API as the bootstrap administrator. The Compose API service receives only its required runtime variables, not the PostgreSQL bootstrap or app-role passwords as separate environment variables.
 
 For an existing database volume, initialization scripts do not run again automatically. Apply the role bootstrap and RLS migration manually as a database administrator before switching the API to the `agent_app` URL. Substitute the bootstrap administrator that owns the existing volume:
 
