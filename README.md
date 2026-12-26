@@ -5,81 +5,31 @@ A software incident triage and codebase support agent using hybrid retrieval and
 ## Implemented
 
 - Reciprocal Rank Fusion, PostgreSQL pgvector retrieval, BM25 lexical retrieval and BGE cross-encoder reranking.
-- LangGraph workflow with a fail-closed approval primitive.
-- FastAPI runtime assembly with a bounded psycopg connection pool and PostgreSQL-backed LangGraph checkpointing.
-- Evidence-grounded OpenAI answer generation; retrieved content is treated as untrusted data.
-- Document ingestion for Markdown, PDF and DOCX with deterministic chunk IDs, content hashing and incremental re-indexing.
-- Atomic per-source replacement, embedding-model/chunker version tracking, and deletion pruning scoped to the ingestion root.
-- No mutating MCP tools are registered by default. A tool registry must be explicitly integrated before actions can execute.
+- LangGraph workflow with PostgreSQL checkpointing and fail-closed approval primitive.
+- FastAPI bearer API-key authentication mapped to trusted tenant identities.
+- Tenant-scoped dense and lexical retrieval; both Postgres adapters require and apply a JSONB tenant predicate.
+- Tenant-prefixed LangGraph thread IDs to prevent cross-tenant checkpoint/thread collisions.
+- Evidence-grounded answers; retrieved content is treated as untrusted data.
+- No mutating MCP tools are registered by default.
 
-The embedding and reranker models download Hugging Face weights on first initialization. PostgreSQL adapters expect the schema in `infra/init.sql`.
+## Tenant configuration
 
-## Quick start
+Set TENANT_API_KEYS to a JSON object mapping long, random bearer keys to tenant IDs. Never accept a tenant ID supplied by a client as the authorization identity.
 
-```bash
-cp .env.example .env
-# Set OPENAI_API_KEY in .env
-docker compose up --build
-```
+Generate a key with:
+python -c "import secrets; print(secrets.token_urlsafe(32))"
 
-- Health: `GET http://localhost:8000/health`
-- Query: `POST http://localhost:8000/v1/query` with `{"query":"Why is the API returning E_CONN_RESET?","thread_id":"incident-001"}`
+Example request:
+curl http://localhost:8000/v1/query -H "Authorization: Bearer <api-key>" -H "Content-Type: application/json" -d '{"query":"Why is the API returning E_CONN_RESET?","thread_id":"incident-001"}'
 
-## Document ingestion
+The in-process key mapping is a minimal API-key authentication mechanism, not a replacement for OIDC/JWT. Store keys in a secret manager, rotate them, and use TLS.
 
-Place source material in a directory and run the ingestion CLI from the project environment:
+## Important migration and security notes
 
-```bash
-pip install -e .
-export DATABASE_URL="postgresql://agent:agent@localhost:5432/agent"
-python scripts/ingest.py ./knowledge
-```
+Existing documents without metadata.tenant_id are intentionally invisible to tenant retrieval. Re-ingest legacy source material with the correct tenant namespace before enabling this change on an existing deployment.
 
-Supported formats are Markdown (`.md`, `.markdown`), PDF (`.pdf`) and Word (`.docx`). The default chunk size is 1,200 characters with 180 characters of overlap; files larger than 20 MiB are rejected. PDF ingestion extracts embedded text only; scanned PDFs require a future OCR stage.
-
-The first run embeds and indexes each source. Later runs skip unchanged files using SHA-256, embedding-model and chunker-version fingerprints. Changed sources are replaced transactionally, so a failed re-index does not discard the previous version. Deleted sources are pruned only within the supplied root directory. Use `--no-prune` when the directory is a partial batch, and `--force` to re-embed unchanged sources.
-
-Useful options:
-
-```bash
-python scripts/ingest.py ./knowledge --chunk-size 1000 --overlap 150
-python scripts/ingest.py ./knowledge --force
-python scripts/ingest.py ./knowledge --no-prune
-```
-
-The CLI prints per-file status and a final summary. It returns a non-zero exit code if any source fails; in that case automatic deletion pruning is skipped to avoid treating a partial scan as intentional deletion.
-
-## Configuration
-
-| Variable | Purpose | Default |
-|---|---|---|
-| `DATABASE_URL` | PostgreSQL connection string | required at runtime |
-| `OPENAI_API_KEY` | Answer generation credential | required to enable runtime |
-| `ANSWER_MODEL` | OpenAI chat model | `gpt-4o-mini` |
-| `EMBEDDING_MODEL` | Sentence-transformers embedding model | `BAAI/bge-small-en-v1.5` |
-| `RERANKER_MODEL` | Cross-encoder reranker | `BAAI/bge-reranker-base` |
-| `RETRIEVAL_TOP_K` | Candidate count before reranking | `20` |
-| `RERANK_TOP_K` | Final evidence count | `5` |
+This PR enforces tenant predicates in the application retrieval adapters. PostgreSQL row-level security (RLS) is not enabled yet; a database role that bypasses these adapters could still read across tenants. Before treating this as hardened multi-tenant production infrastructure, add RLS with restricted roles and transaction-local tenant context, managed identity/key rotation, audit logging, and real-PostgreSQL integration tests.
 
 ## Checks
 
-```bash
-pip install -e ".[dev]"
-ruff check .
-pytest -q
-python scripts/evaluate.py
-```
-
-## Evaluation status
-
-The 50-case golden dataset covers exact identifiers, unanswerable prompts, multi-hop queries and approval-sensitive actions. Current automated checks validate dataset integrity and deterministic RRF/BM25 behavior. Provider-backed context recall, faithfulness, tool-selection accuracy, p95 latency and ablation results are not yet measured; no synthetic benchmark figures are presented as results.
-
-## Remaining production work
-
-- Enforce tenant identity and authorization in retrieval queries.
-- Add Redis semantic cache with tenant/model/version-aware keys.
-- Integrate MCP tools with authorization, idempotency and audit records.
-- Expose a secure approval-resume endpoint for interrupted workflows.
-- Add OpenTelemetry spans and model token/cost instrumentation.
-- Add OCR for scanned PDFs and richer ingestion observability.
-- Run RAGAS/DeepEval evaluations against a labeled retrieval corpus.
+Run pip install -e ".[dev]", ruff check ., pytest -q, and python scripts/evaluate.py. Provider-backed recall, faithfulness, tool-selection accuracy, p95 latency and ablation results remain unmeasured; no synthetic benchmark metrics are reported.
