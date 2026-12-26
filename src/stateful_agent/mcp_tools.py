@@ -75,6 +75,8 @@ def parse_mcp_tenant_auth_tokens(raw: str) -> dict[str, str]:
         if not isinstance(token, str) or not token.strip() or len(token) > 4096:
             raise ValueError("Each tenant MCP bearer token must be a non-empty string")
         parsed[tenant_id] = token
+    if len(set(parsed.values())) != len(parsed):
+        raise ValueError("Each tenant must have a distinct MCP bearer token")
     return parsed
 
 
@@ -126,7 +128,12 @@ class MCPToolRegistry:
             raise ValueError("Tenant allowlists cannot grant tools outside MCP_ALLOWED_TOOLS")
 
         self.connection_factory = connection_factory
-        self.tenant_auth_tokens = tenant_auth_tokens or {}
+        self.tenant_auth_tokens = {}
+        for tenant, token in (tenant_auth_tokens or {}).items():
+            validate_tenant_id(tenant)
+            if not isinstance(token, str) or not token.strip() or len(token) > 4096:
+                raise ValueError("MCP tenant bearer tokens must be non-empty strings")
+            self.tenant_auth_tokens[tenant] = token
         if client_factory is None and any(
             tenant not in self.tenant_auth_tokens for tenant in self.tenant_tool_allowlist
         ):

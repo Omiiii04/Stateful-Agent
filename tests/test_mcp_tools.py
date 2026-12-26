@@ -1,5 +1,3 @@
-import json
-
 import pytest
 
 from stateful_agent.mcp_tools import (
@@ -40,3 +38,11 @@ def test_mcp_tenant_auth_tokens_are_validated():
         parse_mcp_tenant_auth_tokens('{"tenant_a":""}')
     with pytest.raises(ValueError):
         parse_mcp_tenant_auth_tokens("[]")
+
+
+
+def test_mcp_tenant_tokens_must_be_distinct():
+    with pytest.raises(ValueError, match="distinct"):
+        parse_mcp_tenant_auth_tokens(
+            '{"tenant_a":"shared-token","tenant_b":"shared-token"}'
+        )
