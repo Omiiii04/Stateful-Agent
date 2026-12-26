@@ -115,6 +115,7 @@ def ingest_file(
     path: Path,
     root: Path,
     *,
+    tenant_id: str,
     embedding_model: str,
     max_file_bytes: int = 20 * 1024 * 1024,
     chunk_size: int = 1200,
@@ -122,6 +123,8 @@ def ingest_file(
     force: bool = False,
 ) -> IngestionResult:
     """Atomically replace one source's chunks; unchanged sources are skipped."""
+    if not tenant_id or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", tenant_id):
+        raise ValueError("tenant_id must contain 1-128 letters, numbers, underscores or hyphens")
     resolved_root = root.resolve()
     if path.is_symlink():
         raise ValueError("Symbolic links are not ingested")
@@ -139,7 +142,7 @@ def ingest_file(
     digest = sha256_bytes(content)
     source = resolved_path.relative_to(resolved_root).as_posix()
     root_key = resolved_root.as_posix()
-    source_key = f"{root_key}::{source}"
+    source_key = f"{tenant_id}::{root_key}::{source}"
     text = extract_text(resolved_path, content)
     chunks = chunk_text(text, chunk_size=chunk_size, overlap=overlap)
     if not chunks:
@@ -167,6 +170,7 @@ def ingest_file(
         metadata = [
             Jsonb(
                 {
+                    "tenant_id": tenant_id,
                     "ingestion_path": source_key,
                     "content_hash": digest,
                     "chunk_index": index,
@@ -189,7 +193,7 @@ def ingest_file(
         with conn.cursor() as cursor:
             cursor.execute(
                 "DELETE FROM documents WHERE metadata @> %s::jsonb",
-                (Jsonb({"ingestion_path": source_key}),),
+                (Jsonb({"tenant_id": tenant_id, "ingestion_path": source_key}),),
             )
             cursor.executemany(
                 """
@@ -222,21 +226,33 @@ def ingest_file(
     return IngestionResult(source=source, status="indexed", chunks=len(chunks))
 
 
-def prune_deleted_sources(connection_factory, root: Path, active_sources: set[str]) -> int:
+def prune_deleted_sources(
+    connection_factory,
+    root: Path,
+    active_sources: set[str],
+    *,
+    tenant_id: str,
+) -> int:
     """Remove indexed sources deleted from this root; never touch other roots."""
+    if not tenant_id or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", tenant_id):
+        raise ValueError("tenant_id must contain 1-128 letters, numbers, underscores or hyphens")
     root_key = root.resolve().as_posix()
     with connection_factory() as conn:
         _ensure_schema(conn)
         with conn.cursor() as cursor:
             cursor.execute(
-                "SELECT source_path FROM ingestion_sources WHERE root_path = %s",
-                (root_key,),
+                """
+                SELECT source_path
+                FROM ingestion_sources
+                WHERE root_path = %s AND left(source_path, length(%s)) = %s
+                """,
+                (root_key, f"{tenant_id}::", f"{tenant_id}::"),
             )
             stale = {row[0] for row in cursor.fetchall()} - active_sources
             for source_key in stale:
                 cursor.execute(
                     "DELETE FROM documents WHERE metadata @> %s::jsonb",
-                    (Jsonb({"ingestion_path": source_key}),),
+                    (Jsonb({"tenant_id": tenant_id, "ingestion_path": source_key}),),
                 )
                 cursor.execute(
                     "DELETE FROM ingestion_sources WHERE source_path = %s AND root_path = %s",

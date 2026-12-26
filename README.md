@@ -74,6 +74,10 @@ python scripts/evaluate.py
 
 The 50-case golden dataset covers exact identifiers, unanswerable prompts, multi-hop queries and approval-sensitive actions. Current automated checks validate dataset integrity and deterministic RRF/BM25 behavior. Provider-backed context recall, faithfulness, tool-selection accuracy, p95 latency and ablation results are not yet measured; no synthetic benchmark figures are presented as results.
 
+## Tenant isolation in this branch
+
+Set TENANT_API_KEYS to a JSON object mapping long random bearer API keys to tenant IDs. The API derives tenant identity from the bearer key, namespaces checkpoint thread IDs, and applies mandatory tenant metadata filters to dense and lexical retrieval. Document ingestion requires --tenant-id; re-ingestion of legacy sources is required because untagged legacy documents are intentionally not visible to tenant retrieval. See .env.example for configuration. The current implementation is application-layer isolation only; PostgreSQL RLS, managed key rotation, audit logging, and real-PostgreSQL integration tests remain required before hardened multi-tenant production use.
+
 ## Remaining production work
 
 - Enforce tenant identity and authorization in retrieval queries.

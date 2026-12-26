@@ -1,4 +1,4 @@
-"""LangGraph orchestration; inject a persistent Postgres checkpointer and MCP registry."""
+"""LangGraph orchestration with tenant-scoped retrieval."""
 from typing import TypedDict
 
 from langgraph.graph import END, StateGraph
@@ -9,6 +9,7 @@ from .guardrails import ActionProposal, ApprovalDecision, may_execute
 
 class AgentState(TypedDict, total=False):
     query: str
+    tenant_id: str
     evidence: list[dict]
     answer: str
     proposal: dict
@@ -19,7 +20,10 @@ class AgentState(TypedDict, total=False):
 
 def build_graph(retriever, answerer, tool_registry, checkpointer):
     def retrieve(state):
-        hits = retriever.search(state["query"])
+        tenant_id = state.get("tenant_id")
+        if not tenant_id:
+            raise ValueError("Authenticated tenant_id is required")
+        hits = retriever.search(state["query"], tenant_id=tenant_id)
         return {"evidence": [hit.__dict__ for hit in hits]}
 
     def respond(state):
@@ -28,10 +32,7 @@ def build_graph(retriever, answerer, tool_registry, checkpointer):
                 "answer": "Insufficient evidence; provide relevant logs or documentation.",
                 "status": "insufficient_evidence",
             }
-        return {
-            "answer": answerer(state["query"], state["evidence"]),
-            "status": "answered",
-        }
+        return {"answer": answerer(state["query"], state["evidence"]), "status": "answered"}
 
     def gate(state):
         proposal = ActionProposal.model_validate(state["proposal"])
