@@ -11,6 +11,7 @@ from redis import Redis
 
 from .agent import build_graph
 from .index_state import get_tenant_index_generation
+from .mcp_tools import MCPToolRegistry, parse_mcp_tool_config
 from .retrieval import HybridRetriever
 from .retrieval_backends import (
     BGEEncoder,
@@ -24,7 +25,14 @@ logger = logging.getLogger(__name__)
 
 
 class EmptyToolRegistry:
-    def invoke(self, tool_name: str, arguments: dict) -> dict:
+    async def ainvoke(
+        self,
+        tool_name: str,
+        arguments: dict,
+        *,
+        tenant_id: str,
+        idempotency_key: str,
+    ) -> dict:
         raise ValueError(f"Tool is not registered: {tool_name}")
 
 
@@ -158,7 +166,22 @@ def build_runtime() -> AgentRuntime:
                         )
                 return results
 
-        agent = build_graph(ConfiguredRetriever(), answerer, EmptyToolRegistry(), checkpointer)
+        tool_registry = EmptyToolRegistry()
+        mcp_server_url = os.getenv("MCP_SERVER_URL", "").strip()
+        if mcp_server_url:
+            allowed_tools, tenant_tool_allowlist = parse_mcp_tool_config(
+                os.getenv("MCP_ALLOWED_TOOLS", ""),
+                os.getenv("MCP_TENANT_TOOL_ALLOWLIST", ""),
+            )
+            tool_registry = MCPToolRegistry(
+                mcp_server_url,
+                allowed_tools,
+                tenant_tool_allowlist,
+                pool.connection,
+                read_timeout_seconds=float(os.getenv("MCP_READ_TIMEOUT_SECONDS", "30")),
+            )
+
+        agent = build_graph(ConfiguredRetriever(), answerer, tool_registry, checkpointer)
         return AgentRuntime(agent, pool, llm, redis_client)
     except Exception:
         if redis_client is not None:

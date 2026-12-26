@@ -11,9 +11,14 @@ class ApprovalDecision(StrEnum):
 
 
 class ActionProposal(BaseModel):
-    tool_name: str = Field(min_length=1)
+    tool_name: str = Field(min_length=1, max_length=128)
     arguments: dict
-    rationale: str = Field(min_length=1)
+    rationale: str = Field(min_length=1, max_length=2000)
+    idempotency_key: str = Field(
+        min_length=16,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9._:-]+$",
+    )
     requires_approval: bool = True
 
 

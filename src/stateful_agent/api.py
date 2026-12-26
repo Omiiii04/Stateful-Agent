@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
+from .guardrails import ActionProposal, ApprovalDecision
 from .runtime import AgentRuntime, build_runtime
 from .tenancy import authenticated_tenant
 
@@ -13,7 +14,8 @@ from .tenancy import authenticated_tenant
 class QueryRequest(BaseModel):
     query: str = Field(min_length=3, max_length=4000)
     thread_id: str = Field(min_length=1, max_length=128)
-    approval: str | None = None
+    approval: ApprovalDecision = ApprovalDecision.PENDING
+    proposal: ActionProposal | None = None
 
 
 def create_app(runtime_factory: Callable[[], AgentRuntime] | None = None) -> FastAPI:
@@ -52,15 +54,27 @@ def create_app(runtime_factory: Callable[[], AgentRuntime] | None = None) -> Fas
                     "Set OPENAI_API_KEY and DATABASE_URL."
                 ),
             )
+        if (
+            payload.proposal is not None
+            and payload.proposal.requires_approval
+            and payload.approval is ApprovalDecision.PENDING
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "This action requires explicit approval. Submit approval='approved' "
+                    "with the same proposal and idempotency_key."
+                ),
+            )
         config = {"configurable": {"thread_id": f"{tenant_id}:{payload.thread_id}"}}
-        return await application.state.agent.ainvoke(
-            {
-                "query": payload.query,
-                "approval": payload.approval or "pending",
-                "tenant_id": tenant_id,
-            },
-            config,
-        )
+        state = {
+            "query": payload.query,
+            "approval": payload.approval.value,
+            "tenant_id": tenant_id,
+        }
+        if payload.proposal is not None:
+            state["proposal"] = payload.proposal.model_dump(mode="json")
+        return await application.state.agent.ainvoke(state, config)
 
     return application
 
