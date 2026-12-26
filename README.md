@@ -11,7 +11,7 @@ A software incident triage and codebase support agent using hybrid retrieval and
 - Document ingestion for Markdown, PDF and DOCX with deterministic chunk IDs, content hashing and incremental re-indexing.
 - Atomic per-source replacement, embedding-model/chunker version tracking, and deletion pruning scoped to the ingestion root.
 - Tenant-scoped Redis semantic cache for reranked evidence, with conservative cosine matching, bounded entries, TTLs and index-generation invalidation.
-- No mutating MCP tools are registered by default. A tool registry must be explicitly integrated before actions can execute.
+- Optional MCP Streamable HTTP client with global and per-tenant tool allowlists, explicit approval, idempotency reservations and an RLS-protected audit log.
 
 The embedding and reranker models download Hugging Face weights on first initialization. PostgreSQL adapters expect the schema in `infra/init.sql`.
 
@@ -65,6 +65,10 @@ The CLI prints per-file status and a final summary. It returns a non-zero exit c
 | `CACHE_TTL_SECONDS` | Semantic cache entry lifetime | `300` |
 | `CACHE_SIMILARITY_THRESHOLD` | Minimum cosine similarity for a cache hit | `0.985` |
 | `CACHE_MAX_ENTRIES` | Maximum recent query embeddings per tenant/configuration | `128` |
+| `MCP_SERVER_URL` | Optional MCP Streamable HTTP endpoint | disabled |
+| `MCP_ALLOWED_TOOLS` | Comma-separated global tool allowlist | empty |
+| `MCP_TENANT_TOOL_ALLOWLIST` | JSON mapping tenant IDs to allowed tools | `{}` |
+| `MCP_READ_TIMEOUT_SECONDS` | MCP call timeout | `30` |
 
 ## Checks
 
@@ -87,7 +91,6 @@ Set TENANT_API_KEYS to a JSON object mapping long random bearer API keys to tena
 
 - Add managed API-key rotation and an auditable key lifecycle.
 - Add tenant isolation policies for LangGraph checkpoints if checkpoint storage is moved into shared tenant-aware tables.
-- Integrate MCP tools with authorization and idempotency controls.
 - Expose a secure approval-resume endpoint for interrupted workflows.
 - Add OpenTelemetry spans and model token/cost instrumentation.
 - Add OCR for scanned PDFs and richer ingestion observability.
@@ -108,3 +111,38 @@ docker compose exec postgres psql -U agent -d agent \
 ```
 
 The integration suite starts a real pgvector/PostgreSQL service in GitHub Actions and verifies that the restricted application role cannot read or write another tenant's rows, including when a query omits an explicit tenant predicate.
+
+
+## Authorized MCP tool execution
+
+MCP execution is disabled by default. To enable it, configure all three values:
+
+```dotenv
+MCP_SERVER_URL=https://mcp.internal.example/mcp
+MCP_ALLOWED_TOOLS=create_ticket,query_incident,restart_service
+MCP_TENANT_TOOL_ALLOWLIST={"tenant_demo":["create_ticket","query_incident"]}
+MCP_READ_TIMEOUT_SECONDS=30
+```
+
+A tool must be present in both the global allowlist and the authenticated tenant's allowlist. Tenant IDs come from the bearer API-key mapping, never from the request body. Tools outside either allowlist are denied before contacting the MCP server.
+
+An action proposal must contain a unique `idempotency_key`. State-changing proposals require the API caller to explicitly submit `approval: "approved"`; read-only proposals may set `requires_approval: false`. The proposal is accepted by `POST /v1/query`:
+
+```json
+{
+  "query": "Create an incident ticket for this outage",
+  "thread_id": "incident-2026-001",
+  "approval": "approved",
+  "proposal": {
+    "tool_name": "create_ticket",
+    "arguments": {"title": "API outage", "severity": "SEV2"},
+    "rationale": "Create a tracked incident for the confirmed outage.",
+    "idempotency_key": "incident-2026-001-create-01",
+    "requires_approval": true
+  }
+}
+```
+
+The idempotency reservation is committed before the remote call. Replays with the same tenant, key and arguments return the stored result without repeating the MCP call. Reusing the key with different arguments is rejected. Failed or ambiguous calls are not automatically retried; reconcile the remote outcome before manually changing the audit row. Audit records store an argument hash and bounded result, not raw tool arguments.
+
+The audit table is tenant-scoped with PostgreSQL RLS. MCP server authentication and authorization must also be configured at the MCP server boundary; local allowlists are an additional application control, not a substitute for server-side authentication. This phase requires approval in the same request. A separate pause-and-resume approval endpoint is a follow-up phase. The agent does not yet autonomously select tools from model-generated function calls; proposals are explicitly supplied by the authenticated API caller in this phase.

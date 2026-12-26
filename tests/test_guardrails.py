@@ -16,6 +16,7 @@ def test_mutating_tool_requires_explicit_approval(decision, expected):
         tool_name="restart_service",
         arguments={"service": "api"},
         rationale="Recovery",
+        idempotency_key="incident-restart-0001",
     )
     assert may_execute(proposal, decision) is expected
 
@@ -25,6 +26,7 @@ def test_read_only_tool_can_run_without_approval():
         tool_name="search_logs",
         arguments={},
         rationale="Investigation",
+        idempotency_key="incident-search-0001",
         requires_approval=False,
     )
     assert may_execute(proposal, ApprovalDecision.PENDING)
