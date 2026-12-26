@@ -90,10 +90,30 @@ class PostgresVectorRetriever:
         self.metadata_filter = metadata_filter or {}
 
     def search(self, query: str, limit: int, *, tenant_id: str) -> list[Candidate]:
+        return self.search_with_embedding(
+            query,
+            limit,
+            tenant_id=tenant_id,
+            query_embedding=None,
+        )
+
+    def search_with_embedding(
+        self,
+        query: str,
+        limit: int,
+        *,
+        tenant_id: str,
+        query_embedding: list[float] | None,
+    ) -> list[Candidate]:
         if limit <= 0:
             return []
         metadata = _tenant_filter(tenant_id, self.metadata_filter)
-        vector = Vector(self.encoder.encode([query])[0])
+        embedding = (
+            query_embedding
+            if query_embedding is not None
+            else self.encoder.encode([query])[0]
+        )
+        vector = Vector(embedding)
         with self.connection_factory() as conn:
             register_vector(conn)
             with conn.cursor() as cursor:

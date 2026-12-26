@@ -56,10 +56,20 @@ class HybridRetriever:
         tenant_id: str,
         candidate_k: int = 20,
         final_k: int = 5,
+        query_embedding: list[float] | None = None,
     ) -> list[Candidate]:
         if not tenant_id:
             raise ValueError("tenant_id is required")
-        dense = self.dense.search(query, candidate_k, tenant_id=tenant_id)
+        dense_with_embedding = getattr(self.dense, "search_with_embedding", None)
+        if query_embedding is not None and callable(dense_with_embedding):
+            dense = dense_with_embedding(
+                query,
+                candidate_k,
+                tenant_id=tenant_id,
+                query_embedding=query_embedding,
+            )
+        else:
+            dense = self.dense.search(query, candidate_k, tenant_id=tenant_id)
         lexical = self.lexical.search(query, candidate_k, tenant_id=tenant_id)
         fused = reciprocal_rank_fusion([dense, lexical], limit=candidate_k)
         return self.reranker.rerank(query, fused, final_k)

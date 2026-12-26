@@ -38,3 +38,34 @@ def test_hybrid_retrieval_rejects_empty_tenant():
         def rerank(self, query, candidates, limit): return candidates
     with pytest.raises(ValueError):
         HybridRetriever(Backend(), Backend(), Reranker()).search("x", tenant_id="")
+
+
+def test_hybrid_retrieval_reuses_query_embedding_for_dense_backend():
+    class DenseBackend:
+        def __init__(self):
+            self.embedding = None
+
+        def search(self, query, limit, *, tenant_id):
+            raise AssertionError("embedding-aware dense search should be used")
+
+        def search_with_embedding(self, query, limit, *, tenant_id, query_embedding):
+            self.embedding = query_embedding
+            return []
+
+    class LexicalBackend:
+        def search(self, query, limit, *, tenant_id):
+            return []
+
+    class Reranker:
+        def rerank(self, query, candidates, limit):
+            return candidates
+
+    dense = DenseBackend()
+    vector = [0.25, 0.75]
+    HybridRetriever(dense, LexicalBackend(), Reranker()).search(
+        "timeout",
+        tenant_id="tenant_a",
+        query_embedding=vector,
+    )
+
+    assert dense.embedding == vector

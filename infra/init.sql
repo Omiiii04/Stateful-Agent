@@ -24,3 +24,10 @@ CREATE TABLE IF NOT EXISTS ingestion_sources (
 
 CREATE INDEX IF NOT EXISTS ingestion_sources_root_idx
     ON ingestion_sources(root_path);
+
+
+CREATE TABLE IF NOT EXISTS tenant_index_state (
+    tenant_id TEXT PRIMARY KEY,
+    generation BIGINT NOT NULL DEFAULT 0 CHECK (generation >= 0),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
