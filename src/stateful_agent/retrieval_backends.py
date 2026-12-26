@@ -1,6 +1,7 @@
 """Concrete PostgreSQL, BM25, embedding and cross-encoder adapters."""
 import re
 from collections.abc import Callable, Sequence
+
 from pgvector import Vector
 from pgvector.psycopg import register_vector
 from psycopg.types.json import Jsonb
@@ -28,21 +29,35 @@ class BGEEncoder:
         self.model = SentenceTransformer(model_name)
 
     def encode(self, texts: Sequence[str]) -> list[list[float]]:
-        return self.model.encode(list(texts), normalize_embeddings=True, convert_to_numpy=True).tolist()
+        vectors = self.model.encode(
+            list(texts),
+            normalize_embeddings=True,
+            convert_to_numpy=True,
+        )
+        return vectors.tolist()
 
 
 class InMemoryBM25Retriever:
     def __init__(self, documents: Sequence[Candidate]):
         self.documents = list(documents)
-        self.index = BM25Okapi([tokenize(d.text) for d in self.documents]) if self.documents else None
+        tokenized = [tokenize(document.text) for document in self.documents]
+        self.index = BM25Okapi(tokenized) if tokenized else None
 
     def search(self, query: str, limit: int, *, tenant_id: str | None = None) -> list[Candidate]:
         if self.index is None or limit <= 0:
             return []
         scores = self.index.get_scores(tokenize(query))
         ranked = sorted(enumerate(scores), key=lambda item: item[1], reverse=True)
-        return [Candidate(id=self.documents[i].id, text=self.documents[i].text, source=self.documents[i].source, score=float(s))
-                for i, s in ranked[:limit] if s > 0]
+        return [
+            Candidate(
+                id=self.documents[index].id,
+                text=self.documents[index].text,
+                source=self.documents[index].source,
+                score=float(score),
+            )
+            for index, score in ranked[:limit]
+            if score > 0
+        ]
 
 
 class PostgresBM25Retriever:
@@ -52,13 +67,25 @@ class PostgresBM25Retriever:
     def search(self, query: str, limit: int, *, tenant_id: str) -> list[Candidate]:
         metadata = _tenant_filter(tenant_id, self.metadata_filter)
         with self.connection_factory() as conn, conn.cursor() as cursor:
-            cursor.execute("SELECT id, content, source FROM documents WHERE metadata @> %s::jsonb", (Jsonb(metadata),))
+            cursor.execute(
+                "SELECT id, content, source FROM documents WHERE metadata @> %s::jsonb",
+                (Jsonb(metadata),),
+            )
             rows = cursor.fetchall()
-        return InMemoryBM25Retriever([Candidate(id=r[0], text=r[1], source=r[2]) for r in rows]).search(query, limit)
+        documents = [
+            Candidate(id=row[0], text=row[1], source=row[2]) for row in rows
+        ]
+        return InMemoryBM25Retriever(documents).search(query, limit)
 
 
 class PostgresVectorRetriever:
-    def __init__(self, connection_factory: Callable, encoder: BGEEncoder, *, metadata_filter: dict | None = None):
+    def __init__(
+        self,
+        connection_factory: Callable,
+        encoder: BGEEncoder,
+        *,
+        metadata_filter: dict | None = None,
+    ):
         self.connection_factory, self.encoder = connection_factory, encoder
         self.metadata_filter = metadata_filter or {}
 
@@ -70,9 +97,16 @@ class PostgresVectorRetriever:
         with self.connection_factory() as conn:
             register_vector(conn)
             with conn.cursor() as cursor:
-                cursor.execute("""SELECT id, content, source, 1 - (embedding <=> %s) AS similarity
-                    FROM documents WHERE embedding IS NOT NULL AND metadata @> %s::jsonb
-                    ORDER BY embedding <=> %s LIMIT %s""", (vector, Jsonb(metadata), vector, limit))
+                cursor.execute(
+                    """
+                    SELECT id, content, source, 1 - (embedding <=> %s) AS similarity
+                    FROM documents
+                    WHERE embedding IS NOT NULL AND metadata @> %s::jsonb
+                    ORDER BY embedding <=> %s
+                    LIMIT %s
+                    """,
+                    (vector, Jsonb(metadata), vector, limit),
+                )
                 rows = cursor.fetchall()
         return [Candidate(id=r[0], text=r[1], source=r[2], score=float(r[3])) for r in rows]
 
@@ -85,5 +119,12 @@ class BGEReranker:
         if not candidates or limit <= 0:
             return []
         scores = self.model.predict([(query, item.text) for item in candidates])
-        ranked = sorted(zip(candidates, scores, strict=True), key=lambda pair: float(pair[1]), reverse=True)
-        return [Candidate(id=i.id, text=i.text, source=i.source, score=float(s)) for i, s in ranked[:limit]]
+        ranked = sorted(
+            zip(candidates, scores, strict=True),
+            key=lambda pair: float(pair[1]),
+            reverse=True,
+        )
+        return [
+            Candidate(id=item.id, text=item.text, source=item.source, score=float(score))
+            for item, score in ranked[:limit]
+        ]
