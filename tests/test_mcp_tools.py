@@ -1,0 +1,42 @@
+import json
+
+import pytest
+
+from stateful_agent.mcp_tools import (
+    parse_mcp_tenant_auth_tokens,
+    parse_mcp_tool_config,
+)
+
+
+def test_mcp_configuration_requires_global_and_per_tenant_allowlists():
+    tools, tenants = parse_mcp_tool_config(
+        "create_ticket, query_incident",
+        '{"tenant_a":["create_ticket"]}',
+    )
+
+    assert tools == {"create_ticket", "query_incident"}
+    assert tenants == {"tenant_a": {"create_ticket"}}
+
+
+@pytest.mark.parametrize(
+    "global_tools,tenant_tools",
+    [
+        ("", '{"tenant_a":["create_ticket"]}'),
+        ("create_ticket", "not-json"),
+        ("create_ticket", '{"tenant_a":["restart_service"]}'),
+        ("create_ticket", '[]'),
+    ],
+)
+def test_invalid_mcp_tool_configuration_is_rejected(global_tools, tenant_tools):
+    with pytest.raises(ValueError):
+        parse_mcp_tool_config(global_tools, tenant_tools)
+
+
+def test_mcp_tenant_auth_tokens_are_validated():
+    assert parse_mcp_tenant_auth_tokens('{"tenant_a":"secret-token"}') == {
+        "tenant_a": "secret-token"
+    }
+    with pytest.raises(ValueError):
+        parse_mcp_tenant_auth_tokens('{"tenant_a":""}')
+    with pytest.raises(ValueError):
+        parse_mcp_tenant_auth_tokens("[]")

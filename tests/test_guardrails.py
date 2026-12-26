@@ -21,12 +21,12 @@ def test_mutating_tool_requires_explicit_approval(decision, expected):
     assert may_execute(proposal, decision) is expected
 
 
-def test_read_only_tool_can_run_without_approval():
-    proposal = ActionProposal(
-        tool_name="search_logs",
-        arguments={},
-        rationale="Investigation",
-        idempotency_key="incident-search-0001",
-        requires_approval=False,
-    )
-    assert may_execute(proposal, ApprovalDecision.PENDING)
+def test_client_cannot_disable_approval_requirement():
+    with pytest.raises(ValueError):
+        ActionProposal(
+            tool_name="search_logs",
+            arguments={},
+            rationale="Investigation",
+            idempotency_key="incident-search-0001",
+            requires_approval=False,
+        )
