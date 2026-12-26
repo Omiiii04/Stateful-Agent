@@ -2,8 +2,10 @@
 import os
 from collections.abc import Callable
 from contextlib import asynccontextmanager
+
 from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
+
 from .runtime import AgentRuntime, build_runtime
 from .tenancy import authenticated_tenant
 
@@ -30,7 +32,11 @@ def create_app(runtime_factory: Callable[[], AgentRuntime] | None = None) -> Fas
             if app.state.runtime is not None:
                 app.state.runtime.close()
 
-    application = FastAPI(title="Stateful Incident Support Agent", version="0.4.0", lifespan=lifespan)
+    application = FastAPI(
+        title="Stateful Incident Support Agent",
+        version="0.4.0",
+        lifespan=lifespan,
+    )
 
     @application.get("/health")
     async def health():
@@ -39,10 +45,20 @@ def create_app(runtime_factory: Callable[[], AgentRuntime] | None = None) -> Fas
     @application.post("/v1/query")
     async def query(payload: QueryRequest, tenant_id: str = Depends(authenticated_tenant)):
         if application.state.agent is None:
-            raise HTTPException(status_code=503, detail="Agent runtime is not configured. Set OPENAI_API_KEY and DATABASE_URL.")
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "Agent runtime is not configured. "
+                    "Set OPENAI_API_KEY and DATABASE_URL."
+                ),
+            )
         config = {"configurable": {"thread_id": f"{tenant_id}:{payload.thread_id}"}}
         return await application.state.agent.ainvoke(
-            {"query": payload.query, "approval": payload.approval or "pending", "tenant_id": tenant_id},
+            {
+                "query": payload.query,
+                "approval": payload.approval or "pending",
+                "tenant_id": tenant_id,
+            },
             config,
         )
 
