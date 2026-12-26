@@ -45,6 +45,7 @@ def rls_database_url():
         for script in (
             root / "infra" / "init.sql",
             root / "infra" / "migrations" / "002_tenant_rls.sql",
+            root / "infra" / "migrations" / "003_mcp_tool_audit.sql",
         ):
             statements = script.read_text(encoding="utf-8").split(";")
             for statement in statements:
@@ -60,6 +61,7 @@ def rls_database_url():
         admin.execute("DELETE FROM documents WHERE id LIKE 'rls-it-%'")
         admin.execute("DELETE FROM ingestion_sources WHERE source_path LIKE 'rls_it_%::%'")
         admin.execute("DELETE FROM tenant_index_state WHERE tenant_id LIKE 'rls_it_%'")
+        admin.execute("DELETE FROM mcp_tool_audit WHERE tenant_id LIKE 'mcp_it_%'")
         admin.close()
 
 
