@@ -102,9 +102,9 @@ For a fresh Docker volume, set unique values for `POSTGRES_ADMIN_PASSWORD` and `
 For an existing database volume, initialization scripts do not run again automatically. Apply the role bootstrap and RLS migration manually as a database administrator before switching the API to the `agent_app` URL. Substitute the bootstrap administrator that owns the existing volume:
 
 ```bash
-docker compose exec -e APP_DB_PASSWORD="$APP_DB_PASSWORD" -e POSTGRES_USER=agent_admin postgres \
+docker compose exec -e POSTGRES_USER=agent postgres \
   bash /docker-entrypoint-initdb.d/001-create-app-role.sh
-docker compose exec postgres psql -U agent_admin -d agent \
+docker compose exec postgres psql -U agent -d agent \
   -f /docker-entrypoint-initdb.d/003-tenant-rls.sql
 ```
 

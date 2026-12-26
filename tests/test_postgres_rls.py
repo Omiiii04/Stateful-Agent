@@ -42,12 +42,14 @@ def rls_database_url():
             )
 
         root = Path(__file__).resolve().parents[1]
-        admin.execute((root / "infra" / "init.sql").read_text(encoding="utf-8"))
-        admin.execute(
-            (root / "infra" / "migrations" / "002_tenant_rls.sql").read_text(
-                encoding="utf-8"
-            )
-        )
+        for script in (
+            root / "infra" / "init.sql",
+            root / "infra" / "migrations" / "002_tenant_rls.sql",
+        ):
+            statements = script.read_text(encoding="utf-8").split(";")
+            for statement in statements:
+                if statement.strip():
+                    admin.execute(statement)
         app_url = make_conninfo(
             admin_url,
             user="agent_app",
