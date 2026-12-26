@@ -11,6 +11,8 @@ from pgvector import Vector
 from pgvector.psycopg import register_vector
 from psycopg.types.json import Jsonb
 
+from .index_state import bump_tenant_index_generation, ensure_tenant_index_state_schema
+
 SUPPORTED_EXTENSIONS = {".md", ".markdown", ".pdf", ".docx"}
 CHUNKER_VERSION = "char-v1"
 
@@ -107,6 +109,7 @@ def _ensure_schema(conn) -> None:
             )
             """
         )
+    ensure_tenant_index_state_schema(conn)
 
 
 def ingest_file(
@@ -223,6 +226,7 @@ def ingest_file(
                 """,
                 (source_key, root_key, digest, embedding_model, CHUNKER_VERSION, len(chunks)),
             )
+            bump_tenant_index_generation(cursor, tenant_id)
     return IngestionResult(source=source, status="indexed", chunks=len(chunks))
 
 
@@ -258,4 +262,6 @@ def prune_deleted_sources(
                     "DELETE FROM ingestion_sources WHERE source_path = %s AND root_path = %s",
                     (source_key, root_key),
                 )
+            if stale:
+                bump_tenant_index_generation(cursor, tenant_id)
     return len(stale)

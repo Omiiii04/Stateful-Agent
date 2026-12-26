@@ -10,6 +10,7 @@ A software incident triage and codebase support agent using hybrid retrieval and
 - Evidence-grounded OpenAI answer generation; retrieved content is treated as untrusted data.
 - Document ingestion for Markdown, PDF and DOCX with deterministic chunk IDs, content hashing and incremental re-indexing.
 - Atomic per-source replacement, embedding-model/chunker version tracking, and deletion pruning scoped to the ingestion root.
+- Tenant-scoped Redis semantic cache for reranked evidence, with conservative cosine matching, bounded entries, TTLs and index-generation invalidation.
 - No mutating MCP tools are registered by default. A tool registry must be explicitly integrated before actions can execute.
 
 The embedding and reranker models download Hugging Face weights on first initialization. PostgreSQL adapters expect the schema in `infra/init.sql`.
@@ -60,6 +61,10 @@ The CLI prints per-file status and a final summary. It returns a non-zero exit c
 | `RERANKER_MODEL` | Cross-encoder reranker | `BAAI/bge-reranker-base` |
 | `RETRIEVAL_TOP_K` | Candidate count before reranking | `20` |
 | `RERANK_TOP_K` | Final evidence count | `5` |
+| `REDIS_URL` | Redis cache endpoint; omit to disable caching | optional |
+| `CACHE_TTL_SECONDS` | Semantic cache entry lifetime | `300` |
+| `CACHE_SIMILARITY_THRESHOLD` | Minimum cosine similarity for a cache hit | `0.985` |
+| `CACHE_MAX_ENTRIES` | Maximum recent query embeddings per tenant/configuration | `128` |
 
 ## Checks
 
@@ -76,12 +81,12 @@ The 50-case golden dataset covers exact identifiers, unanswerable prompts, multi
 
 ## Tenant isolation in this branch
 
-Set TENANT_API_KEYS to a JSON object mapping long random bearer API keys to tenant IDs. The API derives tenant identity from the bearer key, namespaces checkpoint thread IDs, and applies mandatory tenant metadata filters to dense and lexical retrieval. Document ingestion requires --tenant-id; re-ingestion of legacy sources is required because untagged legacy documents are intentionally not visible to tenant retrieval. See .env.example for configuration. The current implementation is application-layer isolation only; PostgreSQL RLS, managed key rotation, audit logging, and real-PostgreSQL integration tests remain required before hardened multi-tenant production use.
+Set TENANT_API_KEYS to a JSON object mapping long random bearer API keys to tenant IDs. The API derives tenant identity from the bearer key, namespaces checkpoint thread IDs, and applies mandatory tenant metadata filters to dense and lexical retrieval. Document ingestion requires --tenant-id; re-ingestion of legacy sources is required because untagged legacy documents are intentionally not visible to tenant retrieval. See .env.example for configuration. The current implementation is application-layer isolation only; PostgreSQL RLS, managed key rotation, audit logging, and real-PostgreSQL integration tests remain required before hardened multi-tenant production use. Redis cache namespaces include tenant identity, embedding/reranker models, retrieval limits and a per-tenant index generation. Successful ingestion and pruning increment that generation transactionally, preventing old evidence from being reused after the document index changes. Cache outages fail open: retrieval proceeds without caching.
 
 ## Remaining production work
 
 - Enforce tenant identity and authorization in retrieval queries.
-- Add Redis semantic cache with tenant/model/version-aware keys.
+- Add PostgreSQL row-level security and real-PostgreSQL tenant-isolation integration tests.
 - Integrate MCP tools with authorization, idempotency and audit records.
 - Expose a secure approval-resume endpoint for interrupted workflows.
 - Add OpenTelemetry spans and model token/cost instrumentation.
