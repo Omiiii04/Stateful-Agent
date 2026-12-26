@@ -125,12 +125,12 @@ class RedisSemanticCache:
             if raw_payload is None:
                 stale_members.append(member)
                 continue
-            if isinstance(raw_payload, bytes):
-                raw_payload = raw_payload.decode("utf-8")
             try:
+                if isinstance(raw_payload, bytes):
+                    raw_payload = raw_payload.decode("utf-8")
                 record = json.loads(raw_payload)
                 cached_vector = self._validated_embedding(record["embedding"])
-            except (KeyError, TypeError, ValueError, UnicodeDecodeError, json.JSONDecodeError):
+            except (KeyError, TypeError, ValueError):
                 stale_members.append(member)
                 continue
 
