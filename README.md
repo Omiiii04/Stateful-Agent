@@ -88,7 +88,8 @@ Set TENANT_API_KEYS to a JSON object mapping long random bearer API keys to tena
 - Add managed API-key rotation and an auditable key lifecycle.
 - Add tenant isolation policies for LangGraph checkpoints if checkpoint storage is moved into shared tenant-aware tables.
 - Integrate MCP tools with authorization and idempotency controls.
-- Expose a secure approval-resume endpoint for interrupted workflows.
+- Add MCP tool-specific authorization, idempotency and audit records.
+
 - Add OpenTelemetry spans and model token/cost instrumentation.
 - Add OCR for scanned PDFs and richer ingestion observability.
 - Run RAGAS/DeepEval evaluations against a labeled retrieval corpus.
@@ -108,3 +109,18 @@ docker compose exec postgres psql -U agent -d agent \
 ```
 
 The integration suite starts a real pgvector/PostgreSQL service in GitHub Actions and verifies that the restricted application role cannot read or write another tenant's rows, including when a query omits an explicit tenant predicate.
+
+
+## Human approval workflow
+
+A new query cannot submit an approval decision. The API rejects unknown request fields, including an attempted `approval: "approved"`. When a graph interrupts for a human decision, resume the same tenant-owned thread with:
+
+```http
+POST /v1/threads/{thread_id}/approval
+Authorization: Bearer <tenant-api-key>
+Content-Type: application/json
+
+{"decision":"approved"}
+```
+
+Use `"rejected"` to deny the proposed action. The server derives the tenant from the bearer API key, checks the stored checkpoint tenant and pending interrupt type, and resumes with LangGraph `Command(resume=...)`. A PostgreSQL advisory lock serializes concurrent decisions for one tenant/thread across API workers. Requests for another tenant's checkpoint return 404; threads without a pending approval return 409. Completed or rejected actions clear the proposal and approval value from persisted state so the prior decision cannot be reused on a later query.

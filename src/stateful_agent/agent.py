@@ -37,7 +37,7 @@ def build_graph(retriever, answerer, tool_registry, checkpointer):
     def gate(state):
         proposal = ActionProposal.model_validate(state["proposal"])
         decision = ApprovalDecision(state.get("approval", "pending"))
-        if decision is ApprovalDecision.PENDING:
+        if proposal.requires_approval and decision is ApprovalDecision.PENDING:
             decision = ApprovalDecision(
                 interrupt(
                     {
@@ -49,10 +49,18 @@ def build_graph(retriever, answerer, tool_registry, checkpointer):
                 )
             )
         if not may_execute(proposal, decision):
-            return {"status": "rejected"}
+            return {
+                "status": "rejected",
+                "proposal": None,
+                "approval": "pending",
+                "action_result": None,
+            }
+        action_result = tool_registry.invoke(proposal.tool_name, proposal.arguments)
         return {
-            "action_result": tool_registry.invoke(proposal.tool_name, proposal.arguments),
+            "action_result": action_result,
             "status": "action_executed",
+            "proposal": None,
+            "approval": "pending",
         }
 
     graph = StateGraph(AgentState)
