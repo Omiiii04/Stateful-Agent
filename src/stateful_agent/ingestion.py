@@ -226,7 +226,13 @@ def ingest_file(
     return IngestionResult(source=source, status="indexed", chunks=len(chunks))
 
 
-def prune_deleted_sources(connection_factory, root: Path, active_sources: set[str], *, tenant_id: str) -> int:
+def prune_deleted_sources(
+    connection_factory,
+    root: Path,
+    active_sources: set[str],
+    *,
+    tenant_id: str,
+) -> int:
     """Remove indexed sources deleted from this root; never touch other roots."""
     if not tenant_id or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", tenant_id):
         raise ValueError("tenant_id must contain 1-128 letters, numbers, underscores or hyphens")
@@ -235,7 +241,11 @@ def prune_deleted_sources(connection_factory, root: Path, active_sources: set[st
         _ensure_schema(conn)
         with conn.cursor() as cursor:
             cursor.execute(
-                "SELECT source_path FROM ingestion_sources WHERE root_path = %s AND left(source_path, length(%s)) = %s",
+                """
+                SELECT source_path
+                FROM ingestion_sources
+                WHERE root_path = %s AND left(source_path, length(%s)) = %s
+                """,
                 (root_key, f"{tenant_id}::", f"{tenant_id}::"),
             )
             stale = {row[0] for row in cursor.fetchall()} - active_sources
