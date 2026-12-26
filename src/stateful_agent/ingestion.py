@@ -123,8 +123,8 @@ def ingest_file(
     force: bool = False,
 ) -> IngestionResult:
     """Atomically replace one source's chunks; unchanged sources are skipped."""
-    if not tenant_id or len(tenant_id) > 128:
-        raise ValueError('A valid tenant_id is required')
+    if not tenant_id or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", tenant_id):
+        raise ValueError("tenant_id must contain 1-128 letters, numbers, underscores or hyphens")
     resolved_root = root.resolve()
     if path.is_symlink():
         raise ValueError("Symbolic links are not ingested")
@@ -228,15 +228,15 @@ def ingest_file(
 
 def prune_deleted_sources(connection_factory, root: Path, active_sources: set[str], *, tenant_id: str) -> int:
     """Remove indexed sources deleted from this root; never touch other roots."""
-    if not tenant_id:
-        raise ValueError('A valid tenant_id is required')
+    if not tenant_id or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", tenant_id):
+        raise ValueError("tenant_id must contain 1-128 letters, numbers, underscores or hyphens")
     root_key = root.resolve().as_posix()
     with connection_factory() as conn:
         _ensure_schema(conn)
         with conn.cursor() as cursor:
             cursor.execute(
-                "SELECT source_path FROM ingestion_sources WHERE root_path = %s AND source_path LIKE %s",
-                (root_key, f"{tenant_id}::%"),
+                "SELECT source_path FROM ingestion_sources WHERE root_path = %s AND left(source_path, length(%s)) = %s",
+                (root_key, f"{tenant_id}::", f"{tenant_id}::"),
             )
             stale = {row[0] for row in cursor.fetchall()} - active_sources
             for source_key in stale:

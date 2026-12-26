@@ -5,6 +5,7 @@ from pgvector import Vector
 from pgvector.psycopg import register_vector
 from rank_bm25 import BM25Okapi
 from sentence_transformers import CrossEncoder, SentenceTransformer
+from psycopg.types.json import Jsonb
 from .retrieval import Candidate
 
 
@@ -50,7 +51,7 @@ class PostgresBM25Retriever:
     def search(self, query: str, limit: int, *, tenant_id: str) -> list[Candidate]:
         metadata = _tenant_filter(tenant_id, self.metadata_filter)
         with self.connection_factory() as conn, conn.cursor() as cursor:
-            cursor.execute("SELECT id, content, source FROM documents WHERE metadata @> %s::jsonb", (metadata,))
+            cursor.execute("SELECT id, content, source FROM documents WHERE metadata @> %s::jsonb", (Jsonb(metadata),))
             rows = cursor.fetchall()
         return InMemoryBM25Retriever([Candidate(id=r[0], text=r[1], source=r[2]) for r in rows]).search(query, limit)
 
@@ -70,7 +71,7 @@ class PostgresVectorRetriever:
             with conn.cursor() as cursor:
                 cursor.execute("""SELECT id, content, source, 1 - (embedding <=> %s) AS similarity
                     FROM documents WHERE embedding IS NOT NULL AND metadata @> %s::jsonb
-                    ORDER BY embedding <=> %s LIMIT %s""", (vector, metadata, vector, limit))
+                    ORDER BY embedding <=> %s LIMIT %s""", (vector, Jsonb(metadata), vector, limit))
                 rows = cursor.fetchall()
         return [Candidate(id=r[0], text=r[1], source=r[2], score=float(r[3])) for r in rows]
 
