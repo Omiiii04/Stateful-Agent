@@ -9,6 +9,7 @@ from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request
 from langgraph.types import Command
 from pydantic import BaseModel, ConfigDict, Field
 
+from .checkpoint_security import tenant_checkpoint_context
 from .guardrails import ActionProposal, ApprovalDecision
 from .mcp_tools import (
     IdempotencyConflict,
@@ -17,6 +18,7 @@ from .mcp_tools import (
     MCPToolsUnavailable,
 )
 from .runtime import AgentRuntime, build_runtime
+from .telemetry import configure_telemetry, get_tracer
 from .tenancy import (
     APIKeyStore,
     KeyNotFoundError,
@@ -126,6 +128,7 @@ def create_app(
     *,
     key_store: APIKeyStore | None = None,
 ) -> FastAPI:
+    configure_telemetry()
     factory = runtime_factory or build_runtime
 
     @asynccontextmanager
@@ -146,9 +149,12 @@ def create_app(
 
     application = FastAPI(
         title="Stateful Incident Support Agent",
-        version="0.5.0",
+        version="0.6.0",
         lifespan=lifespan,
     )
+    from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+
+    FastAPIInstrumentor.instrument_app(application)
     application.state.runtime = None
     application.state.agent = None
     application.state.key_store = key_store
@@ -178,7 +184,13 @@ def create_app(
             "action_result": None,
         }
         try:
-            return await application.state.agent.ainvoke(state, config)
+            with tenant_checkpoint_context(tenant_id):
+                with get_tracer().start_as_current_span("api.query") as span:
+                    span.set_attribute(
+                        "workflow.thread_id_hash",
+                        hashlib.sha256(payload.thread_id.encode("utf-8")).hexdigest()[:16],
+                    )
+                    return await application.state.agent.ainvoke(state, config)
         except MCPToolDenied as exc:
             raise HTTPException(
                 status_code=403,
@@ -217,27 +229,33 @@ def create_app(
 
         config = {"configurable": {"thread_id": f"{tenant_id}:{thread_id}"}}
         async with _approval_thread_lock(pool, config["configurable"]["thread_id"]):
-            snapshot = await agent.aget_state(config)
-            values = getattr(snapshot, "values", None) or {}
-            if values.get("tenant_id") != tenant_id:
-                # Do not reveal whether another tenant owns this checkpoint.
-                raise HTTPException(status_code=404, detail="Pending approval not found")
-            if not _has_pending_human_approval(snapshot):
-                raise HTTPException(status_code=409, detail="Thread has no pending human approval")
+            with tenant_checkpoint_context(tenant_id):
+                with get_tracer().start_as_current_span("api.approval.resume") as span:
+                    span.set_attribute(
+                        "workflow.thread_id_hash",
+                        hashlib.sha256(thread_id.encode("utf-8")).hexdigest()[:16],
+                    )
+                    snapshot = await agent.aget_state(config)
+                    values = getattr(snapshot, "values", None) or {}
+                    if values.get("tenant_id") != tenant_id:
+                        # Do not reveal whether another tenant owns this checkpoint.
+                        raise HTTPException(status_code=404, detail="Pending approval not found")
+                    if not _has_pending_human_approval(snapshot):
+                        raise HTTPException(status_code=409, detail="Thread has no pending human approval")
 
-            try:
-                return await agent.ainvoke(Command(resume=payload.decision), config)
-            except MCPToolDenied as exc:
-                raise HTTPException(
-                    status_code=403,
-                    detail="Tool is not enabled for this tenant",
-                ) from exc
-            except IdempotencyConflict as exc:
-                raise HTTPException(status_code=409, detail=str(exc)) from exc
-            except MCPToolExecutionError as exc:
-                raise HTTPException(status_code=502, detail="MCP tool invocation failed") from exc
-            except MCPToolsUnavailable as exc:
-                raise HTTPException(status_code=503, detail="MCP tools are not configured") from exc
+                    try:
+                        return await agent.ainvoke(Command(resume=payload.decision), config)
+                    except MCPToolDenied as exc:
+                        raise HTTPException(
+                            status_code=403,
+                            detail="Tool is not enabled for this tenant",
+                        ) from exc
+                    except IdempotencyConflict as exc:
+                        raise HTTPException(status_code=409, detail=str(exc)) from exc
+                    except MCPToolExecutionError as exc:
+                        raise HTTPException(status_code=502, detail="MCP tool invocation failed") from exc
+                    except MCPToolsUnavailable as exc:
+                        raise HTTPException(status_code=503, detail="MCP tools are not configured") from exc
 
     @application.post(
         "/v1/admin/tenants/{tenant_id}/keys",
