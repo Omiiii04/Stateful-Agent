@@ -49,13 +49,20 @@ class TenantAwareConnectionPool(ConnectionPool):
                     connection.commit()
                 except Exception:
                     # A connection with stale tenant identity must never re-enter the pool.
-                    LOGGER.exception("Could not reset checkpoint tenant context; discarding connection")
+                    LOGGER.exception(
+                        "Could not reset checkpoint tenant context; discarding connection"
+                    )
                     connection.close()
 
 
 def apply_checkpoint_rls(pool: ConnectionPool) -> None:
     """Apply checkpoint RLS after PostgresSaver.setup() creates its shared tables."""
-    migration = Path(__file__).resolve().parents[2] / "infra" / "migrations" / "006_checkpoint_rls.sql"
+    migration = (
+        Path(__file__).resolve().parents[2]
+        / "infra"
+        / "migrations"
+        / "006_checkpoint_rls.sql"
+    )
     if not migration.is_file():
         raise RuntimeError(f"Checkpoint RLS migration is missing: {migration}")
     with pool.connection() as connection:

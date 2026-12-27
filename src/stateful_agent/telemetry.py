@@ -79,16 +79,35 @@ def _model_prices() -> dict[str, dict[str, float]]:
             input_rate, output_rate = float(rates["input"]), float(rates["output"])
         except (KeyError, TypeError, ValueError):
             continue
-        if math.isfinite(input_rate) and math.isfinite(output_rate) and input_rate >= 0 and output_rate >= 0:
+        rates_are_valid = (
+            math.isfinite(input_rate)
+            and math.isfinite(output_rate)
+            and input_rate >= 0
+            and output_rate >= 0
+        )
+        if rates_are_valid:
             prices[model] = {"input": input_rate, "output": output_rate}
     return prices
 
 
-def record_llm_usage(span: Any, model: str, usage: Any, duration_seconds: float) -> dict[str, int | float | None]:
+def record_llm_usage(
+    span: Any,
+    model: str,
+    usage: Any,
+    duration_seconds: float,
+) -> dict[str, int | float | None]:
     """Record token use and optional estimated USD cost, never prompt/answer content."""
     tokens, costs, latency, *_ = _instruments()
-    input_tokens = int(getattr(usage, "prompt_tokens", None) or getattr(usage, "input_tokens", None) or 0)
-    output_tokens = int(getattr(usage, "completion_tokens", None) or getattr(usage, "output_tokens", None) or 0)
+    input_tokens = int(
+        getattr(usage, "prompt_tokens", None)
+        or getattr(usage, "input_tokens", None)
+        or 0
+    )
+    output_tokens = int(
+        getattr(usage, "completion_tokens", None)
+        or getattr(usage, "output_tokens", None)
+        or 0
+    )
     total_tokens = int(getattr(usage, "total_tokens", None) or input_tokens + output_tokens)
     attributes = {"gen_ai.request.model": model}
     span.set_attribute("gen_ai.request.model", model)
@@ -101,13 +120,28 @@ def record_llm_usage(span: Any, model: str, usage: Any, duration_seconds: float)
     rates = _model_prices().get(model)
     estimated_cost = None
     if rates is not None:
-        estimated_cost = (input_tokens * rates["input"] + output_tokens * rates["output"]) / 1_000_000
+        estimated_cost = (
+            input_tokens * rates["input"] + output_tokens * rates["output"]
+        ) / 1_000_000
         span.set_attribute("gen_ai.cost.estimated_usd", estimated_cost)
         costs.add(estimated_cost, attributes)
-    return {"input_tokens": input_tokens, "output_tokens": output_tokens, "total_tokens": total_tokens, "estimated_cost_usd": estimated_cost}
+    return {
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "total_tokens": total_tokens,
+        "estimated_cost_usd": estimated_cost,
+    }
 
 
-def record_ingestion_metrics(*, status: str, extension: str, bytes_processed: int, chunks: int, ocr_pages: int, duration_ms: float) -> None:
+def record_ingestion_metrics(
+    *,
+    status: str,
+    extension: str,
+    bytes_processed: int,
+    chunks: int,
+    ocr_pages: int,
+    duration_ms: float,
+) -> None:
     _, _, _, files, byte_counter, chunk_counter, ocr_counter, duration = _instruments()
     attributes = {"ingestion.status": status, "file.extension": extension}
     files.add(1, attributes)

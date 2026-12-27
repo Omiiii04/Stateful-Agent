@@ -63,7 +63,9 @@ class AgentRuntime:
 
 def build_runtime() -> AgentRuntime:
     configure_telemetry()
-    pool = TenantAwareConnectionPool(conninfo=os.environ["DATABASE_URL"], min_size=1, max_size=10, open=False)
+    pool = TenantAwareConnectionPool(
+        conninfo=os.environ["DATABASE_URL"], min_size=1, max_size=10, open=False
+    )
     llm = OpenAI(api_key=os.environ["OPENAI_API_KEY"])
     redis_client = None
     try:
