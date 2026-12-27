@@ -38,7 +38,7 @@ eval = ["ragas>=0.4.4,<0.5", "deepeval>=4.2.8,<5"]
 packages = ["src/stateful_agent"]
 
 [tool.pytest.ini_options]
-pythonpath = ["src"]
+pythonpath = ["src", "."]
 testpaths = ["tests"]
 asyncio_mode = "auto"
 
