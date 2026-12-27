@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
+import psycopg
 from psycopg import Connection
 from psycopg_pool import ConnectionPool
 
@@ -24,6 +25,14 @@ def tenant_checkpoint_context(tenant_id: str) -> Iterator[None]:
         yield
     finally:
         _CHECKPOINT_TENANT.reset(token)
+
+
+def setup_checkpoint_tables(conninfo: str) -> None:
+    """Run LangGraph migrations in autocommit mode for CREATE INDEX CONCURRENTLY."""
+    from langgraph.checkpoint.postgres import PostgresSaver
+
+    with psycopg.connect(conninfo, autocommit=True) as connection:
+        PostgresSaver(connection).setup()
 
 
 class TenantAwareConnectionPool(ConnectionPool):

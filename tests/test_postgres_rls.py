@@ -574,6 +574,7 @@ def test_langgraph_checkpoint_tables_enforce_tenant_rls(rls_database_url):
     from stateful_agent.checkpoint_security import (
         TenantAwareConnectionPool,
         apply_checkpoint_rls,
+        setup_checkpoint_tables,
         tenant_checkpoint_context,
     )
 
@@ -582,8 +583,8 @@ def test_langgraph_checkpoint_tables_enforce_tenant_rls(rls_database_url):
     tenant_b = f"ckpt_it_b_{token}"
     pool = TenantAwareConnectionPool(conninfo=app_url, min_size=1, max_size=1, open=True)
     try:
+        setup_checkpoint_tables(app_url)
         saver = PostgresSaver(pool)
-        saver.setup()
         apply_checkpoint_rls(pool)
 
         with tenant_checkpoint_context(tenant_a):
