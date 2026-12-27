@@ -142,7 +142,7 @@ pip install -e ".[dev]"
 
 ### 1. Ingest Tenant Documentation
 
-Supported formats are `.md`, `.markdown`, `.pdf` (embedded text only; encrypted PDFs are rejected), and `.docx` (paragraphs and tables) up to `20 MiB`. Symlinks and files outside the root directory are skipped/rejected.
+Supported formats are `.md`, `.markdown`, `.pdf` (embedded text plus bounded Tesseract OCR for sparse/scanned pages; encrypted PDFs are rejected), and `.docx` (paragraphs and tables) up to `20 MiB`. Symlinks and files outside the root directory are skipped/rejected. OCR is controlled by `OCR_ENABLED`, `OCR_LANGUAGE`, `OCR_DPI`, `OCR_MIN_TEXT_CHARS`, `OCR_MAX_PAGES`, and `PDF_MAX_PAGES`; the Docker image installs Tesseract.
 
 ```bash
 export DATABASE_URL="postgresql://agent_app:<APP_DB_PASSWORD>@localhost:5432/agent"
@@ -272,7 +272,7 @@ MCP_READ_TIMEOUT_SECONDS=30
 
 - **Application Role & RLS**: `documents`, `ingestion_sources`, `tenant_index_state`, and `mcp_tool_audit` enable `FORCE ROW LEVEL SECURITY` scoped to `current_setting('app.tenant_id', true)`. The runtime and ingestion CLI connect as `agent_app` (`NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS`) and execute `SELECT set_config('app.tenant_id', %s, true)` (`SET LOCAL`) inside each transaction so pooled connections never retain tenant state.
 - **Trust Boundary Caveat**: Because `app.tenant_id` is set by trusted application code using a shared database role, anyone holding the `agent_app` credentials with arbitrary SQL execution could set another tenant context. Stronger isolation against a compromised application credential requires per-tenant database identities.
-- **Checkpoint Isolation**: LangGraph checkpoint tables (`checkpoints`, `checkpoint_blobs`, `checkpoint_writes`, `checkpoint_migrations`) are owned by `agent_app` and isolated by `{tenant_id}:{thread_id}` key prefixing plus endpoint ownership checks (`404` on mismatch).
+- **Checkpoint Isolation**: LangGraph payload tables (`checkpoints`, `checkpoint_blobs`, and `checkpoint_writes`) enforce PostgreSQL `FORCE ROW LEVEL SECURITY` using the tenant prefix in `thread_id` and the `app.tenant_id` session setting. The custom connection pool sets the authenticated tenant for each checkpoint checkout and clears it before returning the connection. The global `checkpoint_migrations` table remains unscoped because it stores schema-version metadata, not tenant payloads. Runtime applies the policy after `PostgresSaver.setup()`.
 - **Autonomous Tool Selection**: The agent does not autonomously generate MCP tool calls from LLM output; `ActionProposal` payloads must be supplied explicitly by the authenticated API caller and approved via `/v1/threads/{thread_id}/approval`.
 
 <details>
@@ -381,3 +381,38 @@ pytest -q
 ### License
 
 Released under the [MIT License](LICENSE) — Copyright © 2026 Om Apar.
+
+
+---
+
+## 🔭 Observability, OCR & model-based evaluation
+
+### OpenTelemetry and token/cost accounting
+
+The runtime creates spans for API queries, approval resumes, retrieval, answer generation, and ingestion. FastAPI requests are instrumented automatically. Token counters and LLM latency are recorded from provider usage. Estimated USD cost is calculated **only** when `MODEL_PRICING_USD_PER_1M` includes explicit per-million input/output rates for the model; no vendor price is assumed. Set `OTEL_EXPORTER_OTLP_ENDPOINT` to export traces and metrics using OTLP/HTTP. Prompt and answer bodies, API keys, and tenant IDs are not attached to spans.
+
+Example configuration (rates are illustrative; update them from the provider's current rate card):
+
+```dotenv
+MODEL_PRICING_USD_PER_1M={"gpt-4o-mini":{"input":0.15,"output":0.60}}
+OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
+```
+
+### OCR and ingestion run audit
+
+Sparse-text PDF pages are selectively OCRed with PyMuPDF's Tesseract integration. OCR has configurable page and DPI limits because it is more expensive than text extraction. Per-file status, bytes, pages, OCR pages, chunk count, duration, and a non-sensitive error class are recorded in tenant-RLS-protected `ingestion_runs`. Audit-write failures are logged but do not mask the original ingestion result/error.
+
+### Labeled RAG evaluation
+
+`data/labeled_eval.jsonl` pairs questions with expected behavior, reference answers, and reference contexts. Install the optional evaluation dependencies and run:
+
+```bash
+pip install -e ".[eval]"
+export DATABASE_URL="postgresql://agent_app:<password>@localhost:5432/agent"
+export OPENAI_API_KEY="..."
+python scripts/evaluate_rag.py --framework both --output artifacts/rag-evaluation.json
+```
+
+The runner ingests `data/eval_corpus/` into an isolated evaluation tenant and exercises the actual retrieval + generation path. RAGAS runs a labeled reference-grounding judge; DeepEval runs faithfulness, answer-relevancy, and reference-correctness checks. A scheduled/manual GitHub Actions workflow uploads a JSON artifact. LLM-judge scores are model-dependent and incur provider costs; they are not deterministic unit tests. The existing `scripts/evaluate.py` remains a cheap deterministic smoke check.
+
+Checkpoint RLS is a database boundary against unscoped access, not protection against arbitrary SQL executed with the shared `agent_app` credential: compromised application credentials can set the custom tenant GUC. Stronger isolation against compromised app credentials requires per-tenant database identities or a trusted database-side identity mechanism.

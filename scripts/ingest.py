@@ -89,7 +89,11 @@ def main() -> int:
                 indexed += 1
             else:
                 unchanged += 1
-            print(f"{result.status}: {result.source} ({result.chunks} chunks)")
+            print(
+                f"{result.status}: {result.source} ({result.chunks} chunks, "
+                f"{result.ocr_pages}/{result.pages_processed} OCR/pages, "
+                f"{result.duration_ms:.1f} ms)"
+            )
         except Exception:
             failed += 1
             LOGGER.exception("Failed to ingest %s", path)
