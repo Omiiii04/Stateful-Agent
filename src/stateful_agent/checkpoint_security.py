@@ -5,7 +5,7 @@ import logging
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Iterator
+from collections.abc import Iterator
 
 from psycopg import Connection
 from psycopg_pool import ConnectionPool

@@ -8,13 +8,13 @@ from pathlib import Path
 
 import psycopg
 
-from stateful_agent.telemetry import configure_telemetry
 from stateful_agent.ingestion import (
     SUPPORTED_EXTENSIONS,
     ingest_file,
     prune_deleted_sources,
 )
 from stateful_agent.retrieval_backends import BGEEncoder
+from stateful_agent.telemetry import configure_telemetry
 
 LOGGER = logging.getLogger("stateful_agent.ingest")
 
