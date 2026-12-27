@@ -47,6 +47,7 @@ def rls_database_url():
             root / "infra" / "migrations" / "002_tenant_rls.sql",
             root / "infra" / "migrations" / "003_mcp_tool_audit.sql",
             root / "infra" / "migrations" / "004_api_key_lifecycle.sql",
+            root / "infra" / "migrations" / "005_ingestion_runs.sql",
         ):
             statements = script.read_text(encoding="utf-8").split(";")
             for statement in statements:
@@ -65,6 +66,7 @@ def rls_database_url():
         admin.execute("DELETE FROM mcp_tool_audit WHERE tenant_id LIKE 'mcp_it_%'")
         admin.execute("DELETE FROM api_key_audit WHERE tenant_id LIKE 'key_it_%'")
         admin.execute("DELETE FROM tenant_api_keys WHERE tenant_id LIKE 'key_it_%'")
+        admin.execute("DELETE FROM ingestion_runs WHERE tenant_id LIKE 'rls_it_%'")
         admin.close()
 
 
@@ -528,3 +530,123 @@ def test_api_key_lifecycle_and_rls_in_postgres(rls_database_url):
     assert revoked["status"] == "revoked"
     with pytest.raises(HTTPException):
         store.authenticate(second["api_key"])
+
+
+def test_ingestion_run_audit_is_tenant_isolated(rls_database_url, tmp_path):
+    app_url, token = rls_database_url
+    tenant_a = f"rls_it_audit_{token}"
+    tenant_b = f"rls_it_audit_other_{token}"
+    root = tmp_path / "audit-knowledge"
+    root.mkdir()
+    doc = root / "audit.md"
+    doc.write_text("PostgreSQL SQLSTATE 23505 indicates a unique constraint violation.", encoding="utf-8")
+
+    class FixedEncoder:
+        def encode(self, texts):
+            return [[0.02] * 384 for _ in texts]
+
+    factory = lambda: psycopg.connect(app_url)
+    result = ingest_file(factory, FixedEncoder(), doc, root, tenant_id=tenant_a, embedding_model="test")
+    assert result.status == "indexed"
+    with psycopg.connect(app_url) as connection:
+        assert connection.execute("SELECT run_id FROM ingestion_runs").fetchall() == []
+        _set_tenant(connection, tenant_a)
+        rows = connection.execute(
+            "SELECT status, source_name, chunks FROM ingestion_runs WHERE tenant_id = %s",
+            (tenant_a,),
+        ).fetchall()
+        assert rows == [("indexed", "audit.md", result.chunks)]
+    with psycopg.connect(app_url) as connection:
+        _set_tenant(connection, tenant_b)
+        assert connection.execute("SELECT run_id FROM ingestion_runs").fetchall() == []
+
+
+def test_langgraph_checkpoint_tables_enforce_tenant_rls(rls_database_url):
+    from langgraph.checkpoint.postgres import PostgresSaver
+
+    from stateful_agent.checkpoint_security import (
+        TenantAwareConnectionPool,
+        apply_checkpoint_rls,
+        tenant_checkpoint_context,
+    )
+
+    app_url, token = rls_database_url
+    tenant_a = f"ckpt_it_a_{token}"
+    tenant_b = f"ckpt_it_b_{token}"
+    pool = TenantAwareConnectionPool(conninfo=app_url, min_size=1, max_size=1, open=True)
+    try:
+        saver = PostgresSaver(pool)
+        saver.setup()
+        apply_checkpoint_rls(pool)
+
+        with tenant_checkpoint_context(tenant_a):
+            with pool.connection() as connection:
+                thread_id = f"{tenant_a}:shared-thread"
+                connection.execute(
+                    """
+                    INSERT INTO checkpoints
+                        (thread_id, checkpoint_ns, checkpoint_id, type, checkpoint, metadata)
+                    VALUES (%s, '', 'cp-1', 'json', %s, '{}'::jsonb)
+                    """,
+                    (thread_id, b"{}"),
+                )
+                connection.execute(
+                    """
+                    INSERT INTO checkpoint_blobs
+                        (thread_id, checkpoint_ns, channel, version, type, blob)
+                    VALUES (%s, '', 'state', '1', 'json', %s)
+                    """,
+                    (thread_id, b"{}"),
+                )
+                connection.execute(
+                    """
+                    INSERT INTO checkpoint_writes
+                        (thread_id, checkpoint_ns, checkpoint_id, task_id, idx, channel, type, blob)
+                    VALUES (%s, '', 'cp-1', 'task-1', 0, 'state', 'json', %s)
+                    """,
+                    (thread_id, b"{}"),
+                )
+
+        with tenant_checkpoint_context(tenant_a):
+            with pool.connection() as connection:
+                assert connection.execute("SELECT thread_id FROM checkpoints").fetchall() == [
+                    (f"{tenant_a}:shared-thread",)
+                ]
+                assert connection.execute("SELECT thread_id FROM checkpoint_blobs").fetchall() == [
+                    (f"{tenant_a}:shared-thread",)
+                ]
+                assert connection.execute("SELECT thread_id FROM checkpoint_writes").fetchall() == [
+                    (f"{tenant_a}:shared-thread",)
+                ]
+
+        with tenant_checkpoint_context(tenant_b):
+            with pool.connection() as connection:
+                assert connection.execute("SELECT thread_id FROM checkpoints").fetchall() == []
+                assert connection.execute("SELECT thread_id FROM checkpoint_blobs").fetchall() == []
+                assert connection.execute("SELECT thread_id FROM checkpoint_writes").fetchall() == []
+
+        # No tenant context sees no rows, and checkout has reset the prior session setting.
+        with pool.connection() as connection:
+            assert connection.execute("SELECT current_setting('app.tenant_id', true)").fetchone()[0] == ""
+            assert connection.execute("SELECT thread_id FROM checkpoints").fetchall() == []
+
+        with tenant_checkpoint_context(tenant_a):
+            with pool.connection() as connection:
+                with pytest.raises(psycopg.errors.InsufficientPrivilege):
+                    with connection.transaction():
+                        connection.execute(
+                            """
+                            INSERT INTO checkpoints
+                                (thread_id, checkpoint_ns, checkpoint_id, type, checkpoint, metadata)
+                            VALUES (%s, '', 'cross-tenant', 'json', %s, '{}'::jsonb)
+                            """,
+                            (f"{tenant_b}:attempt", b"{}"),
+                        )
+    finally:
+        pool.close()
+        admin_url = os.getenv("TEST_DATABASE_URL")
+        if admin_url:
+            with psycopg.connect(admin_url) as admin:
+                admin.execute("DELETE FROM checkpoint_writes WHERE thread_id LIKE 'ckpt_it_%'")
+                admin.execute("DELETE FROM checkpoint_blobs WHERE thread_id LIKE 'ckpt_it_%'")
+                admin.execute("DELETE FROM checkpoints WHERE thread_id LIKE 'ckpt_it_%'")
