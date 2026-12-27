@@ -45,6 +45,7 @@ def rls_database_url():
         for script in (
             root / "infra" / "init.sql",
             root / "infra" / "migrations" / "002_tenant_rls.sql",
+            root / "infra" / "migrations" / "003_mcp_tool_audit.sql",
         ):
             statements = script.read_text(encoding="utf-8").split(";")
             for statement in statements:
@@ -60,6 +61,7 @@ def rls_database_url():
         admin.execute("DELETE FROM documents WHERE id LIKE 'rls-it-%'")
         admin.execute("DELETE FROM ingestion_sources WHERE source_path LIKE 'rls_it_%::%'")
         admin.execute("DELETE FROM tenant_index_state WHERE tenant_id LIKE 'rls_it_%'")
+        admin.execute("DELETE FROM mcp_tool_audit WHERE tenant_id LIKE 'mcp_it_%'")
         admin.close()
 
 
@@ -262,3 +264,196 @@ def test_ingestion_and_bm25_backend_use_rls_context(rls_database_url, tmp_path):
     )
     assert pruned == 1
     assert get_tenant_index_generation(connection_factory, tenant_id) == 2
+
+
+class FakeMCPResult:
+    is_error = False
+
+    def model_dump(self, mode="json"):
+        return {
+            "is_error": False,
+            "structured_content": {"ticket_id": "INC-100"},
+            "content": [],
+        }
+
+
+class FakeMCPClient:
+    def __init__(self, on_call):
+        self.on_call = on_call
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def call_tool(self, tool_name, arguments):
+        return await self.on_call(tool_name, arguments)
+
+
+@pytest.mark.asyncio
+async def test_mcp_registry_is_idempotent_and_audit_is_tenant_scoped(rls_database_url):
+    from stateful_agent.mcp_tools import MCPToolRegistry
+
+    app_url, token = rls_database_url
+    tenant_id = f"mcp_it_success_{token}"
+    calls = []
+
+    async def on_call(tool_name, arguments):
+        calls.append((tool_name, arguments))
+        return FakeMCPResult()
+
+    registry = MCPToolRegistry(
+        "https://mcp.example.test/mcp",
+        {"create_ticket"},
+        {tenant_id: {"create_ticket"}},
+        lambda: psycopg.connect(app_url),
+        client_factory=lambda: FakeMCPClient(on_call),
+    )
+    first = await registry.ainvoke(
+        "create_ticket",
+        {"title": "API unavailable"},
+        tenant_id=tenant_id,
+        idempotency_key="mcp-idempotency-0001",
+    )
+    second = await registry.ainvoke(
+        "create_ticket",
+        {"title": "API unavailable"},
+        tenant_id=tenant_id,
+        idempotency_key="mcp-idempotency-0001",
+    )
+
+    assert first == second
+    assert len(calls) == 1
+    with psycopg.connect(app_url) as connection:
+        assert connection.execute("SELECT * FROM mcp_tool_audit").fetchall() == []
+        _set_tenant(connection, tenant_id)
+        row = connection.execute(
+            """
+            SELECT tool_name, status, result
+            FROM mcp_tool_audit
+            WHERE tenant_id = %s AND idempotency_key = %s
+            """,
+            (tenant_id, "mcp-idempotency-0001"),
+        ).fetchone()
+    assert row[0] == "create_ticket"
+    assert row[1] == "succeeded"
+    assert row[2] == first
+
+
+@pytest.mark.asyncio
+async def test_mcp_registry_denies_non_allowlisted_tool_before_remote_call(rls_database_url):
+    from stateful_agent.mcp_tools import MCPToolDenied, MCPToolRegistry
+
+    app_url, token = rls_database_url
+    tenant_id = f"mcp_it_denied_{token}"
+    calls = []
+
+    async def on_call(tool_name, arguments):
+        calls.append(tool_name)
+        return FakeMCPResult()
+
+    registry = MCPToolRegistry(
+        "https://mcp.example.test/mcp",
+        {"create_ticket", "restart_service"},
+        {tenant_id: {"create_ticket"}},
+        lambda: psycopg.connect(app_url),
+        client_factory=lambda: FakeMCPClient(on_call),
+    )
+    with pytest.raises(MCPToolDenied):
+        await registry.ainvoke(
+            "restart_service",
+            {"service": "api"},
+            tenant_id=tenant_id,
+            idempotency_key="mcp-idempotency-deny-1",
+        )
+
+    assert calls == []
+    with psycopg.connect(app_url) as connection:
+        _set_tenant(connection, tenant_id)
+        audit = connection.execute(
+            "SELECT status, error_code FROM mcp_tool_audit WHERE tenant_id = %s",
+            (tenant_id,),
+        ).fetchone()
+    assert audit == ("denied", "tool_not_allowed")
+
+
+@pytest.mark.asyncio
+async def test_mcp_registry_rejects_idempotency_key_reuse_with_changed_arguments(rls_database_url):
+    from stateful_agent.mcp_tools import IdempotencyConflict, MCPToolRegistry
+
+    app_url, token = rls_database_url
+    tenant_id = f"mcp_it_conflict_{token}"
+    calls = []
+
+    async def on_call(tool_name, arguments):
+        calls.append(arguments)
+        return FakeMCPResult()
+
+    registry = MCPToolRegistry(
+        "https://mcp.example.test/mcp",
+        {"create_ticket"},
+        {tenant_id: {"create_ticket"}},
+        lambda: psycopg.connect(app_url),
+        client_factory=lambda: FakeMCPClient(on_call),
+    )
+    await registry.ainvoke(
+        "create_ticket",
+        {"title": "Original"},
+        tenant_id=tenant_id,
+        idempotency_key="mcp-idempotency-0002",
+    )
+    with pytest.raises(IdempotencyConflict):
+        await registry.ainvoke(
+            "create_ticket",
+            {"title": "Changed"},
+            tenant_id=tenant_id,
+            idempotency_key="mcp-idempotency-0002",
+        )
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_mcp_registry_does_not_retry_failed_remote_call(rls_database_url):
+    from stateful_agent.mcp_tools import (
+        IdempotencyConflict,
+        MCPToolExecutionError,
+        MCPToolRegistry,
+    )
+
+    app_url, token = rls_database_url
+    tenant_id = f"mcp_it_failed_{token}"
+    calls = []
+
+    class ErrorResult:
+        is_error = True
+
+        def model_dump(self, mode="json"):
+            return {"is_error": True, "content": []}
+
+    async def on_call(tool_name, arguments):
+        calls.append(tool_name)
+        return ErrorResult()
+
+    registry = MCPToolRegistry(
+        "https://mcp.example.test/mcp",
+        {"create_ticket"},
+        {tenant_id: {"create_ticket"}},
+        lambda: psycopg.connect(app_url),
+        client_factory=lambda: FakeMCPClient(on_call),
+    )
+    with pytest.raises(MCPToolExecutionError):
+        await registry.ainvoke(
+            "create_ticket",
+            {"title": "May have side effect"},
+            tenant_id=tenant_id,
+            idempotency_key="mcp-idempotency-0003",
+        )
+    with pytest.raises(IdempotencyConflict):
+        await registry.ainvoke(
+            "create_ticket",
+            {"title": "May have side effect"},
+            tenant_id=tenant_id,
+            idempotency_key="mcp-idempotency-0003",
+        )
+    assert len(calls) == 1

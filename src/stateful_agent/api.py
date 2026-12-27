@@ -9,6 +9,13 @@ from fastapi import Depends, FastAPI, HTTPException, Path
 from langgraph.types import Command
 from pydantic import BaseModel, ConfigDict, Field
 
+from .guardrails import ActionProposal, ApprovalDecision
+from .mcp_tools import (
+    IdempotencyConflict,
+    MCPToolDenied,
+    MCPToolExecutionError,
+    MCPToolsUnavailable,
+)
 from .runtime import AgentRuntime, build_runtime
 from .tenancy import authenticated_tenant
 
@@ -17,7 +24,12 @@ class QueryRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     query: str = Field(min_length=3, max_length=4000)
-    thread_id: str = Field(min_length=1, max_length=128)
+    thread_id: str = Field(
+        min_length=1,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9._:-]+$",
+    )
+    proposal: ActionProposal | None = None
 
 
 class ApprovalResumeRequest(BaseModel):
@@ -94,17 +106,28 @@ def create_app(runtime_factory: Callable[[], AgentRuntime] | None = None) -> Fas
                 ),
             )
         config = {"configurable": {"thread_id": f"{tenant_id}:{payload.thread_id}"}}
-        return await application.state.agent.ainvoke(
-            {
-                "query": payload.query,
-                "tenant_id": tenant_id,
-                # A new user query starts a fresh action decision context.
-                "proposal": None,
-                "approval": "pending",
-                "action_result": None,
-            },
-            config,
-        )
+        state = {
+            "query": payload.query,
+            "tenant_id": tenant_id,
+            "proposal": (
+                payload.proposal.model_dump(mode="json") if payload.proposal is not None else None
+            ),
+            "approval": ApprovalDecision.PENDING.value,
+            "action_result": None,
+        }
+        try:
+            return await application.state.agent.ainvoke(state, config)
+        except MCPToolDenied as exc:
+            raise HTTPException(
+                status_code=403,
+                detail="Tool is not enabled for this tenant",
+            ) from exc
+        except IdempotencyConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except MCPToolExecutionError as exc:
+            raise HTTPException(status_code=502, detail="MCP tool invocation failed") from exc
+        except MCPToolsUnavailable as exc:
+            raise HTTPException(status_code=503, detail="MCP tools are not configured") from exc
 
     @application.post("/v1/threads/{thread_id}/approval")
     async def resume_approval(
@@ -140,7 +163,19 @@ def create_app(runtime_factory: Callable[[], AgentRuntime] | None = None) -> Fas
             if not _has_pending_human_approval(snapshot):
                 raise HTTPException(status_code=409, detail="Thread has no pending human approval")
 
-            return await agent.ainvoke(Command(resume=payload.decision), config)
+            try:
+                return await agent.ainvoke(Command(resume=payload.decision), config)
+            except MCPToolDenied as exc:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Tool is not enabled for this tenant",
+                ) from exc
+            except IdempotencyConflict as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            except MCPToolExecutionError as exc:
+                raise HTTPException(status_code=502, detail="MCP tool invocation failed") from exc
+            except MCPToolsUnavailable as exc:
+                raise HTTPException(status_code=503, detail="MCP tools are not configured") from exc
 
     return application
 

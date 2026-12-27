@@ -34,7 +34,7 @@ def build_graph(retriever, answerer, tool_registry, checkpointer):
             }
         return {"answer": answerer(state["query"], state["evidence"]), "status": "answered"}
 
-    def gate(state):
+    async def gate(state):
         proposal = ActionProposal.model_validate(state["proposal"])
         decision = ApprovalDecision(state.get("approval", "pending"))
         if proposal.requires_approval and decision is ApprovalDecision.PENDING:
@@ -45,6 +45,7 @@ def build_graph(retriever, answerer, tool_registry, checkpointer):
                         "tool": proposal.tool_name,
                         "arguments": proposal.arguments,
                         "rationale": proposal.rationale,
+                        "idempotency_key": proposal.idempotency_key,
                     }
                 )
             )
@@ -55,7 +56,15 @@ def build_graph(retriever, answerer, tool_registry, checkpointer):
                 "approval": "pending",
                 "action_result": None,
             }
-        action_result = tool_registry.invoke(proposal.tool_name, proposal.arguments)
+        tenant_id = state.get("tenant_id")
+        if not tenant_id:
+            raise ValueError("Authenticated tenant_id is required for MCP tool execution")
+        action_result = await tool_registry.ainvoke(
+            proposal.tool_name,
+            proposal.arguments,
+            tenant_id=tenant_id,
+            idempotency_key=proposal.idempotency_key,
+        )
         return {
             "action_result": action_result,
             "status": "action_executed",
