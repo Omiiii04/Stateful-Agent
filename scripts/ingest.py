@@ -8,6 +8,7 @@ from pathlib import Path
 
 import psycopg
 
+from stateful_agent.telemetry import configure_telemetry
 from stateful_agent.ingestion import (
     SUPPORTED_EXTENSIONS,
     ingest_file,
@@ -43,6 +44,7 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
+    configure_telemetry()
     logging.basicConfig(
         level=logging.INFO if args.verbose else logging.WARNING,
         format="%(levelname)s %(message)s",

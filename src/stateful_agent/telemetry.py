@@ -65,7 +65,7 @@ def _instruments():
 
 def _model_prices() -> dict[str, dict[str, float]]:
     try:
-        parsed = json.loads(os.getenv("MODEL_PRICING_USD_PER_1M", "{}"))
+        parsed = json.loads(os.getenv("MODEL_PRICING_USD_PER_1M", "{}").strip() or "{}")
     except json.JSONDecodeError:
         LOGGER.warning("MODEL_PRICING_USD_PER_1M is invalid JSON; cost estimates disabled")
         return {}
