@@ -13,7 +13,6 @@ from redis import Redis
 from .agent import build_graph
 from .checkpoint_security import TenantAwareConnectionPool, apply_checkpoint_rls
 from .index_state import get_tenant_index_generation
-from .telemetry import configure_telemetry, get_tracer, record_llm_usage
 from .mcp_tools import (
     MCPToolRegistry,
     MCPToolsUnavailable,
@@ -28,6 +27,7 @@ from .retrieval_backends import (
     PostgresVectorRetriever,
 )
 from .semantic_cache import RedisSemanticCache
+from .telemetry import configure_telemetry, get_tracer, record_llm_usage
 from .tenancy import APIKeyStore
 
 logger = logging.getLogger(__name__)
