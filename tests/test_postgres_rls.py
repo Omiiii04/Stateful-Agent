@@ -539,14 +539,20 @@ def test_ingestion_run_audit_is_tenant_isolated(rls_database_url, tmp_path):
     root = tmp_path / "audit-knowledge"
     root.mkdir()
     doc = root / "audit.md"
-    doc.write_text("PostgreSQL SQLSTATE 23505 indicates a unique constraint violation.", encoding="utf-8")
+    doc.write_text(
+        "PostgreSQL SQLSTATE 23505 indicates a unique constraint violation.",
+        encoding="utf-8",
+    )
 
     class FixedEncoder:
         def encode(self, texts):
             return [[0.02] * 384 for _ in texts]
 
     factory = lambda: psycopg.connect(app_url)
-    result = ingest_file(factory, FixedEncoder(), doc, root, tenant_id=tenant_a, embedding_model="test")
+    result = ingest_file(
+        factory, FixedEncoder(), doc, root,
+        tenant_id=tenant_a, embedding_model="test",
+    )
     assert result.status == "indexed"
     with psycopg.connect(app_url) as connection:
         assert connection.execute("SELECT run_id FROM ingestion_runs").fetchall() == []
@@ -623,11 +629,16 @@ def test_langgraph_checkpoint_tables_enforce_tenant_rls(rls_database_url):
             with pool.connection() as connection:
                 assert connection.execute("SELECT thread_id FROM checkpoints").fetchall() == []
                 assert connection.execute("SELECT thread_id FROM checkpoint_blobs").fetchall() == []
-                assert connection.execute("SELECT thread_id FROM checkpoint_writes").fetchall() == []
+                assert connection.execute(
+                    "SELECT thread_id FROM checkpoint_writes"
+                ).fetchall() == []
 
         # No tenant context sees no rows, and checkout has reset the prior session setting.
         with pool.connection() as connection:
-            assert connection.execute("SELECT current_setting('app.tenant_id', true)").fetchone()[0] == ""
+            current_tenant = connection.execute(
+                "SELECT current_setting('app.tenant_id', true)"
+            ).fetchone()[0]
+            assert current_tenant == ""
             assert connection.execute("SELECT thread_id FROM checkpoints").fetchall() == []
 
         with tenant_checkpoint_context(tenant_a):
@@ -637,7 +648,10 @@ def test_langgraph_checkpoint_tables_enforce_tenant_rls(rls_database_url):
                         connection.execute(
                             """
                             INSERT INTO checkpoints
-                                (thread_id, checkpoint_ns, checkpoint_id, type, checkpoint, metadata)
+                                (
+                                    thread_id, checkpoint_ns, checkpoint_id, type,
+                                    checkpoint, metadata
+                                )
                             VALUES (%s, '', 'cross-tenant', 'json', %s, '{}'::jsonb)
                             """,
                             (f"{tenant_b}:attempt", b"{}"),

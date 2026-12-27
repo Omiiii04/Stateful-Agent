@@ -15,7 +15,11 @@ from stateful_agent.runtime import build_runtime
 
 
 def load_labeled_dataset(path: Path) -> list[dict[str, Any]]:
-    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    rows = [
+        json.loads(line)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
     seen = set()
     for row in rows:
         required = {"id", "query", "label", "reference_answer", "reference_contexts"}
@@ -50,7 +54,9 @@ async def collect_pipeline_results(dataset: list[dict[str, Any]]) -> list[dict[s
     results = []
     try:
         if runtime.encoder is None:
-            raise RuntimeError("Runtime did not expose its embedding encoder for evaluation ingestion")
+            raise RuntimeError(
+                "Runtime did not expose its embedding encoder for evaluation ingestion"
+            )
         for path in sorted(root.rglob("*.md")):
             ingest_file(
                 runtime.pool.connection,
@@ -82,7 +88,8 @@ async def collect_pipeline_results(dataset: list[dict[str, Any]]) -> list[dict[s
                 "reference_contexts": case["reference_contexts"],
                 "answer": output.get("answer", ""),
                 "retrieved_contexts": [
-                    f"[{item.get('source', 'unknown')} | {item.get('id', 'unknown')}] {item.get('text', '')}"
+                    f"[{item.get('source', 'unknown')} | {item.get('id', 'unknown')}] "
+                    f"{item.get('text', '')}"
                     for item in evidence
                 ],
             })
