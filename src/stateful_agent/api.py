@@ -241,7 +241,10 @@ def create_app(
                         # Do not reveal whether another tenant owns this checkpoint.
                         raise HTTPException(status_code=404, detail="Pending approval not found")
                     if not _has_pending_human_approval(snapshot):
-                        raise HTTPException(status_code=409, detail="Thread has no pending human approval")
+                        raise HTTPException(
+                            status_code=409,
+                            detail="Thread has no pending human approval",
+                        )
 
                     try:
                         return await agent.ainvoke(Command(resume=payload.decision), config)
@@ -253,9 +256,13 @@ def create_app(
                     except IdempotencyConflict as exc:
                         raise HTTPException(status_code=409, detail=str(exc)) from exc
                     except MCPToolExecutionError as exc:
-                        raise HTTPException(status_code=502, detail="MCP tool invocation failed") from exc
+                        raise HTTPException(
+                            status_code=502, detail="MCP tool invocation failed"
+                        ) from exc
                     except MCPToolsUnavailable as exc:
-                        raise HTTPException(status_code=503, detail="MCP tools are not configured") from exc
+                        raise HTTPException(
+                            status_code=503, detail="MCP tools are not configured"
+                        ) from exc
 
     @application.post(
         "/v1/admin/tenants/{tenant_id}/keys",

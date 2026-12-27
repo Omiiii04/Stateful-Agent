@@ -1,6 +1,6 @@
 import pytest
 
-from stateful_agent.ingestion import chunk_text, extract_text, sha256_bytes, _extract_text_with_metadata
+from stateful_agent.ingestion import (\n    _extract_text_with_metadata,\n    chunk_text,\n    extract_text,\n    sha256_bytes,\n)
 
 
 def test_markdown_extraction_normalizes_whitespace(tmp_path):

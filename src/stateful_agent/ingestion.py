@@ -310,7 +310,9 @@ def _record_ingestion_run(
                     ),
                 )
     except Exception:
-        LOGGER.exception("Could not persist ingestion audit record for source %s", source_name[:128])
+        LOGGER.exception(
+            "Could not persist ingestion audit record for source %s", source_name[:128]
+        )
 
 
 def ingest_file(
