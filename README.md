@@ -214,6 +214,7 @@ curl -X POST http://localhost:8000/v1/threads/incident-2026-001/approval \
 | :----------------------------- | :------------: | :-------------------------- | :------------------------------------------------------------------------------- |
 | `DATABASE_URL`               |      Yes      | —                          | PostgreSQL DSN (use the restricted `agent_app` role at runtime/ingestion)      |
 | `OPENAI_API_KEY`             |    Runtime    | —                          | OpenAI key; if unset, API boots with `agent_ready: false` (`503` on queries) |
+| `ADMIN_API_KEY`              |  Key Admin    | —                          | Optional admin bearer key (`>=24` chars) for `/v1/admin/tenants/{id}/keys`   |
 | `TENANT_API_KEYS`            |    API Auth    | `{}`                      | JSON object `{bearer_key: tenant_id}`; keys must be `>=24` characters        |
 | `ANSWER_MODEL`               |       No       | `gpt-4o-mini`             | OpenAI chat model used for grounded answers                                      |
 | `EMBEDDING_MODEL`            |       No       | `BAAI/bge-small-en-v1.5`  | Sentence-Transformers model (must output 384-d vectors for `VECTOR(384)`)      |
@@ -286,6 +287,8 @@ docker compose exec postgres psql -U agent_admin -d agent \
   -f /docker-entrypoint-initdb.d/003-tenant-rls.sql
 docker compose exec postgres psql -U agent_admin -d agent \
   -f /docker-entrypoint-initdb.d/004-mcp-tool-audit.sql
+docker compose exec postgres psql -U agent_admin -d agent \
+  -f /docker-entrypoint-initdb.d/005-api-key-lifecycle.sql
 ```
 
 </details>
@@ -305,7 +308,8 @@ Stateful-Agent/
 │   ├── init.sql                        # vector extension, documents, ingestion_sources, tenant_index_state
 │   └── migrations/
 │       ├── 002_tenant_rls.sql          # FORCE ROW LEVEL SECURITY + checkpoint table ownership
-│       └── 003_mcp_tool_audit.sql      # RLS-protected idempotency & MCP audit log table
+│       ├── 003_mcp_tool_audit.sql      # RLS-protected idempotency & MCP audit log table
+│       └── 004_api_key_lifecycle.sql   # RLS-protected API keys & append-only audit log
 ├── scripts/
 │   ├── evaluate.py                     # Dataset validation + deterministic RRF/BM25 smoke check
 │   └── ingest.py                       # Multi-format incremental document ingestion CLI
@@ -321,7 +325,7 @@ Stateful-Agent/
 │   ├── retrieval_backends.py           # BGEEncoder, BGEReranker, PostgresVectorRetriever, BM25
 │   ├── runtime.py                      # ConnectionPool, PostgresSaver, Redis, and MCP assembly
 │   ├── semantic_cache.py               # Bounded Redis cosine-similarity evidence cache
-│   └── tenancy.py                      # Constant-time bearer key -> tenant_id resolution
+│   └── tenancy.py                      # Bearer key auth, managed rotation, and key audit store
 ├── tests/                              # Unit and pgvector/RLS integration test suite
 ├── .env.example                        # Sample environment variables
 ├── Dockerfile                          # python:3.11-slim Uvicorn container image

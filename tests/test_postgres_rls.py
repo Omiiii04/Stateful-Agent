@@ -46,6 +46,7 @@ def rls_database_url():
             root / "infra" / "init.sql",
             root / "infra" / "migrations" / "002_tenant_rls.sql",
             root / "infra" / "migrations" / "003_mcp_tool_audit.sql",
+            root / "infra" / "migrations" / "004_api_key_lifecycle.sql",
         ):
             statements = script.read_text(encoding="utf-8").split(";")
             for statement in statements:
@@ -62,6 +63,8 @@ def rls_database_url():
         admin.execute("DELETE FROM ingestion_sources WHERE source_path LIKE 'rls_it_%::%'")
         admin.execute("DELETE FROM tenant_index_state WHERE tenant_id LIKE 'rls_it_%'")
         admin.execute("DELETE FROM mcp_tool_audit WHERE tenant_id LIKE 'mcp_it_%'")
+        admin.execute("DELETE FROM api_key_audit WHERE tenant_id LIKE 'key_it_%'")
+        admin.execute("DELETE FROM tenant_api_keys WHERE tenant_id LIKE 'key_it_%'")
         admin.close()
 
 
@@ -457,3 +460,69 @@ async def test_mcp_registry_does_not_retry_failed_remote_call(rls_database_url):
             idempotency_key="mcp-idempotency-0003",
         )
     assert len(calls) == 1
+
+
+def test_api_key_lifecycle_and_rls_in_postgres(rls_database_url):
+    from fastapi import HTTPException
+
+    from stateful_agent.tenancy import APIKeyStore
+
+    app_url, token = rls_database_url
+    tenant_a = f"key_it_a_{token}"
+    tenant_b = f"key_it_b_{token}"
+    store = APIKeyStore(lambda: psycopg.connect(app_url))
+
+    first = store.create_key(tenant_a, label="primary", ttl_seconds=3600, actor="ops:a")
+    other = store.create_key(tenant_b, label="other", actor="ops:b")
+
+    # Without tenant or key_hash context, RLS hides all keys and audit rows.
+    with psycopg.connect(app_url) as connection:
+        assert connection.execute("SELECT key_id FROM tenant_api_keys").fetchall() == []
+        assert connection.execute("SELECT id FROM api_key_audit").fetchall() == []
+
+    # Rotation issues replacement key and keeps old key valid during grace window.
+    rotated = store.rotate_key(
+        tenant_a, first["key_id"], grace_seconds=600, reason="scheduled", actor="ops:a"
+    )
+    second = rotated["new_key"]
+    assert store.authenticate(first["api_key"]).status == "rotating"
+    assert store.authenticate(second["api_key"]).status == "active"
+
+    # Simulate grace expiry directly in PostgreSQL and verify single audited expiration.
+    with psycopg.connect(app_url) as connection:
+        _set_tenant(connection, tenant_a)
+        connection.execute(
+            "UPDATE tenant_api_keys SET expires_at = NOW() - INTERVAL '5 seconds' "
+            "WHERE tenant_id = %s AND key_id = %s",
+            (tenant_a, first["key_id"]),
+        )
+
+    with pytest.raises(HTTPException) as exc_info:
+        store.authenticate(first["api_key"])
+    assert exc_info.value.status_code == 401
+    with pytest.raises(HTTPException):
+        store.authenticate(first["api_key"])
+
+    # Audit log is tenant-isolated and append-only for agent_app.
+    events_a = store.list_audit_events(tenant_a)
+    assert [e["event"] for e in events_a] == ["expired", "created", "rotated", "created"]
+    events_b = store.list_audit_events(tenant_b)
+    assert [e["key_id"] for e in events_b] == [other["key_id"]]
+
+    with psycopg.connect(app_url) as connection:
+        _set_tenant(connection, tenant_a)
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            connection.execute(
+                "DELETE FROM api_key_audit WHERE tenant_id = %s",
+                (tenant_a,),
+            )
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            connection.execute(
+                "UPDATE api_key_audit SET reason = 'tampered' WHERE tenant_id = %s",
+                (tenant_a,),
+            )
+
+    revoked = store.revoke_key(tenant_a, second["key_id"], reason="cleanup", actor="ops:a")
+    assert revoked["status"] == "revoked"
+    with pytest.raises(HTTPException):
+        store.authenticate(second["api_key"])

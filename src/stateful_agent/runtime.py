@@ -25,6 +25,7 @@ from .retrieval_backends import (
     PostgresVectorRetriever,
 )
 from .semantic_cache import RedisSemanticCache
+from .tenancy import APIKeyStore
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,7 @@ class AgentRuntime:
     pool: ConnectionPool
     llm: OpenAI
     redis_client: Redis | None = None
+    key_store: APIKeyStore | None = None
 
     def close(self):
         self.llm.close()
@@ -191,7 +193,13 @@ def build_runtime() -> AgentRuntime:
             )
 
         agent = build_graph(ConfiguredRetriever(), answerer, tool_registry, checkpointer)
-        return AgentRuntime(agent, pool, llm, redis_client)
+        return AgentRuntime(
+            agent,
+            pool,
+            llm,
+            redis_client,
+            key_store=APIKeyStore(pool.connection),
+        )
     except Exception:
         if redis_client is not None:
             redis_client.close()
