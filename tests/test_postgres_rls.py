@@ -594,7 +594,7 @@ def test_langgraph_checkpoint_tables_enforce_tenant_rls(rls_database_url):
                         (thread_id, checkpoint_ns, checkpoint_id, type, checkpoint, metadata)
                     VALUES (%s, '', 'cp-1', 'json', %s, '{}'::jsonb)
                     """,
-                    (thread_id, b"{}"),
+                    (thread_id, Jsonb({})),
                 )
                 connection.execute(
                     """
@@ -654,7 +654,7 @@ def test_langgraph_checkpoint_tables_enforce_tenant_rls(rls_database_url):
                                 )
                             VALUES (%s, '', 'cross-tenant', 'json', %s, '{}'::jsonb)
                             """,
-                            (f"{tenant_b}:attempt", b"{}"),
+                            (f"{tenant_b}:attempt", Jsonb({})),
                         )
     finally:
         pool.close()
