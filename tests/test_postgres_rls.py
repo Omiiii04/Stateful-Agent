@@ -548,7 +548,8 @@ def test_ingestion_run_audit_is_tenant_isolated(rls_database_url, tmp_path):
         def encode(self, texts):
             return [[0.02] * 384 for _ in texts]
 
-    factory = lambda: psycopg.connect(app_url)
+    def factory():
+        return psycopg.connect(app_url)
     result = ingest_file(
         factory, FixedEncoder(), doc, root,
         tenant_id=tenant_a, embedding_model="test",
