@@ -512,15 +512,17 @@ def test_api_key_lifecycle_and_rls_in_postgres(rls_database_url):
     with psycopg.connect(app_url) as connection:
         _set_tenant(connection, tenant_a)
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
-            connection.execute(
-                "DELETE FROM api_key_audit WHERE tenant_id = %s",
-                (tenant_a,),
-            )
+            with connection.transaction():
+                connection.execute(
+                    "DELETE FROM api_key_audit WHERE tenant_id = %s",
+                    (tenant_a,),
+                )
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
-            connection.execute(
-                "UPDATE api_key_audit SET reason = 'tampered' WHERE tenant_id = %s",
-                (tenant_a,),
-            )
+            with connection.transaction():
+                connection.execute(
+                    "UPDATE api_key_audit SET reason = 'tampered' WHERE tenant_id = %s",
+                    (tenant_a,),
+                )
 
     revoked = store.revoke_key(tenant_a, second["key_id"], reason="cleanup", actor="ops:a")
     assert revoked["status"] == "revoked"
