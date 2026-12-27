@@ -92,7 +92,6 @@ Set TENANT_API_KEYS to a JSON object mapping long random bearer API keys to tena
 
 - Add managed API-key rotation and an auditable key lifecycle.
 - Add tenant isolation policies for LangGraph checkpoints if checkpoint storage is moved into shared tenant-aware tables.
-- Expose a secure approval-resume endpoint for interrupted workflows.
 - Add OpenTelemetry spans and model token/cost instrumentation.
 - Add OCR for scanned PDFs and richer ingestion observability.
 - Run RAGAS/DeepEval evaluations against a labeled retrieval corpus.
@@ -116,7 +115,7 @@ The integration suite starts a real pgvector/PostgreSQL service in GitHub Action
 
 ## Authorized MCP tool execution
 
-MCP execution is disabled by default. To enable it, configure all three values:
+MCP execution is disabled by default. To enable it, configure the endpoint, allowlists and tenant tokens:
 
 ```dotenv
 MCP_SERVER_URL=https://mcp.internal.example/mcp
@@ -128,13 +127,12 @@ MCP_READ_TIMEOUT_SECONDS=30
 
 A tool must be present in both the global allowlist and the authenticated tenant's allowlist. Tenant IDs come from the bearer API-key mapping, never from the request body. Tools outside either allowlist are denied before contacting the MCP server.
 
-An action proposal must contain a unique `idempotency_key`. Every tool proposal requires explicit approval in this phase; the request cannot disable the approval gate. The proposal is accepted by `POST /v1/query`:
+An action proposal must contain a unique `idempotency_key`. Every tool proposal requires explicit approval through the approval-resume endpoint below. Submit the proposal in `POST /v1/query`; the graph pauses before calling the remote tool:
 
 ```json
 {
   "query": "Create an incident ticket for this outage",
   "thread_id": "incident-2026-001",
-  "approval": "approved",
   "proposal": {
     "tool_name": "create_ticket",
     "arguments": {"title": "API outage", "severity": "SEV2"},
@@ -147,4 +145,18 @@ An action proposal must contain a unique `idempotency_key`. Every tool proposal 
 
 The idempotency reservation is committed before the remote call. Replays with the same tenant, key and arguments return the stored result without repeating the MCP call. Reusing the key with different arguments is rejected. Failed or ambiguous calls are not automatically retried; reconcile the remote outcome before manually changing the audit row. Audit records store an argument hash and bounded result, not raw tool arguments.
 
-The audit table is tenant-scoped with PostgreSQL RLS. MCP server authentication and authorization must also be configured at the MCP server boundary; the registry sends a tenant-specific bearer token to the remote MCP server, while local allowlists remain an additional application control. This phase requires approval in the same request. A separate pause-and-resume approval endpoint is a follow-up phase. The agent does not yet autonomously select tools from model-generated function calls; proposals are explicitly supplied by the authenticated API caller in this phase.
+The audit table is tenant-scoped with PostgreSQL RLS. MCP server authentication and authorization must also be configured at the MCP server boundary; the registry sends a tenant-specific bearer token to the remote MCP server, while local allowlists remain an additional application control. Every action proposal must be approved through the separate approval-resume endpoint. The agent does not yet autonomously select tools from model-generated function calls; proposals are explicitly supplied by the authenticated API caller in this phase.
+
+## Human approval workflow
+
+A new query cannot submit an approval decision. The API rejects unknown request fields, including an attempted `approval: "approved"`. When a graph interrupts for a human decision, resume the same tenant-owned thread with:
+
+```http
+POST /v1/threads/{thread_id}/approval
+Authorization: Bearer <tenant-api-key>
+Content-Type: application/json
+
+{"decision":"approved"}
+```
+
+Use `"rejected"` to deny the proposed action. The server derives the tenant from the bearer API key, checks the stored checkpoint tenant and pending interrupt type, and resumes with LangGraph `Command(resume=...)`. A PostgreSQL advisory lock serializes concurrent decisions for one tenant/thread across API workers. Requests for another tenant's checkpoint return 404; threads without a pending approval return 409. Completed or rejected actions clear the proposal and approval value from persisted state so the prior decision cannot be reused on a later query.

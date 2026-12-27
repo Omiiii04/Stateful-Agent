@@ -37,7 +37,7 @@ def build_graph(retriever, answerer, tool_registry, checkpointer):
     async def gate(state):
         proposal = ActionProposal.model_validate(state["proposal"])
         decision = ApprovalDecision(state.get("approval", "pending"))
-        if decision is ApprovalDecision.PENDING:
+        if proposal.requires_approval and decision is ApprovalDecision.PENDING:
             decision = ApprovalDecision(
                 interrupt(
                     {
@@ -50,17 +50,27 @@ def build_graph(retriever, answerer, tool_registry, checkpointer):
                 )
             )
         if not may_execute(proposal, decision):
-            return {"status": "rejected"}
+            return {
+                "status": "rejected",
+                "proposal": None,
+                "approval": "pending",
+                "action_result": None,
+            }
         tenant_id = state.get("tenant_id")
         if not tenant_id:
             raise ValueError("Authenticated tenant_id is required for MCP tool execution")
-        result = await tool_registry.ainvoke(
+        action_result = await tool_registry.ainvoke(
             proposal.tool_name,
             proposal.arguments,
             tenant_id=tenant_id,
             idempotency_key=proposal.idempotency_key,
         )
-        return {"action_result": result, "status": "action_executed"}
+        return {
+            "action_result": action_result,
+            "status": "action_executed",
+            "proposal": None,
+            "approval": "pending",
+        }
 
     graph = StateGraph(AgentState)
     graph.add_node("retrieve", retrieve)
