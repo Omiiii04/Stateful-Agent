@@ -569,11 +569,10 @@ def test_ingestion_run_audit_is_tenant_isolated(rls_database_url, tmp_path):
 
 
 def test_langgraph_checkpoint_tables_enforce_tenant_rls(rls_database_url):
-    from langgraph.checkpoint.postgres import PostgresSaver
-
     from stateful_agent.checkpoint_security import (
         TenantAwareConnectionPool,
         apply_checkpoint_rls,
+        setup_checkpoint_tables,
         tenant_checkpoint_context,
     )
 
@@ -582,8 +581,7 @@ def test_langgraph_checkpoint_tables_enforce_tenant_rls(rls_database_url):
     tenant_b = f"ckpt_it_b_{token}"
     pool = TenantAwareConnectionPool(conninfo=app_url, min_size=1, max_size=1, open=True)
     try:
-        saver = PostgresSaver(pool)
-        saver.setup()
+        setup_checkpoint_tables(app_url)
         apply_checkpoint_rls(pool)
 
         with tenant_checkpoint_context(tenant_a):

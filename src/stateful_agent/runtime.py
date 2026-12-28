@@ -11,7 +11,11 @@ from psycopg_pool import ConnectionPool
 from redis import Redis
 
 from .agent import build_graph
-from .checkpoint_security import TenantAwareConnectionPool, apply_checkpoint_rls
+from .checkpoint_security import (
+    TenantAwareConnectionPool,
+    apply_checkpoint_rls,
+    setup_checkpoint_tables,
+)
 from .index_state import get_tenant_index_generation
 from .mcp_tools import (
     MCPToolRegistry,
@@ -70,8 +74,8 @@ def build_runtime() -> AgentRuntime:
     redis_client = None
     try:
         pool.open(wait=True)
+        setup_checkpoint_tables(os.environ["DATABASE_URL"])
         checkpointer = PostgresSaver(pool)
-        checkpointer.setup()
         apply_checkpoint_rls(pool)
         embedding_model = os.getenv("EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5")
         reranker_model = os.getenv("RERANKER_MODEL", "BAAI/bge-reranker-base")

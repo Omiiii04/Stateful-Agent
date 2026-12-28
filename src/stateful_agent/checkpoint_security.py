@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
+import psycopg
 from psycopg import Connection
 from psycopg_pool import ConnectionPool
 
@@ -26,6 +27,14 @@ def tenant_checkpoint_context(tenant_id: str) -> Iterator[None]:
         _CHECKPOINT_TENANT.reset(token)
 
 
+def setup_checkpoint_tables(conninfo: str) -> None:
+    """Run LangGraph migrations in autocommit mode for CREATE INDEX CONCURRENTLY."""
+    from langgraph.checkpoint.postgres import PostgresSaver
+
+    with psycopg.connect(conninfo, autocommit=True) as connection:
+        PostgresSaver(connection).setup()
+
+
 class TenantAwareConnectionPool(ConnectionPool):
     """Set tenant identity on checkout and clear it before returning pooled connections."""
 
@@ -38,6 +47,8 @@ class TenantAwareConnectionPool(ConnectionPool):
                     cursor.execute("SELECT set_config('app.tenant_id', %s, false)", (tenant_id,))
                 connection.commit()
                 yield connection
+                # Commit, or the rollback in `finally` discards the caller's writes.
+                connection.commit()
             except BaseException:
                 connection.rollback()
                 raise
