@@ -5,6 +5,7 @@ from langgraph.graph import END, StateGraph
 from langgraph.types import interrupt
 
 from .guardrails import ActionProposal, ApprovalDecision, may_execute
+from .telemetry import get_tracer
 
 
 class AgentState(TypedDict, total=False):
@@ -23,7 +24,9 @@ def build_graph(retriever, answerer, tool_registry, checkpointer):
         tenant_id = state.get("tenant_id")
         if not tenant_id:
             raise ValueError("Authenticated tenant_id is required")
-        hits = retriever.search(state["query"], tenant_id=tenant_id)
+        with get_tracer().start_as_current_span("retrieval.search") as span:
+            hits = retriever.search(state["query"], tenant_id=tenant_id)
+            span.set_attribute("retrieval.result_count", len(hits))
         return {"evidence": [hit.__dict__ for hit in hits]}
 
     def respond(state):

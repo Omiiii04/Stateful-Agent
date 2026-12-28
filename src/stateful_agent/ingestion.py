@@ -2,8 +2,12 @@
 from __future__ import annotations
 
 import hashlib
+import logging
+import os
 import re
-from dataclasses import dataclass
+import time
+import uuid
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
 
@@ -13,9 +17,11 @@ from psycopg.types.json import Jsonb
 
 from .db_security import set_tenant_context, validate_tenant_id
 from .index_state import bump_tenant_index_generation
+from .telemetry import get_tracer, record_ingestion_metrics
 
 SUPPORTED_EXTENSIONS = {".md", ".markdown", ".pdf", ".docx"}
 CHUNKER_VERSION = "char-v1"
+LOGGER = logging.getLogger(__name__)
 
 
 class Encoder(Protocol):
@@ -27,26 +33,68 @@ class IngestionResult:
     source: str
     status: str
     chunks: int = 0
+    pages_processed: int = 0
+    ocr_pages: int = 0
+    bytes_processed: int = 0
+    duration_ms: float = 0.0
 
 
 def sha256_bytes(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
 
 
-def extract_text(path: Path, content: bytes) -> str:
-    """Extract text from Markdown, PDF or DOCX without executing embedded content."""
+def _extract_text_with_metadata(path: Path, content: bytes) -> tuple[str, int, int]:
+    """Extract text and return (text, PDF pages, OCR pages)."""
     suffix = path.suffix.lower()
+    pages_processed = 0
+    ocr_pages = 0
     if suffix in {".md", ".markdown"}:
         text = content.decode("utf-8-sig")
     elif suffix == ".pdf":
-        from io import BytesIO
+        import pymupdf
 
-        from pypdf import PdfReader
+        def positive_int(name: str, default: int) -> int:
+            try:
+                value = int(os.getenv(name, str(default)))
+            except ValueError as exc:
+                raise ValueError(f"{name} must be an integer") from exc
+            if value < 1:
+                raise ValueError(f"{name} must be >= 1")
+            return value
 
-        reader = PdfReader(BytesIO(content))
-        if reader.is_encrypted:
-            raise ValueError("Encrypted PDFs are not supported")
-        text = "\n\n".join(page.extract_text() or "" for page in reader.pages)
+        ocr_enabled = os.getenv("OCR_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
+        language = os.getenv("OCR_LANGUAGE", "eng").strip() or "eng"
+        dpi = positive_int("OCR_DPI", 200)
+        min_text_chars = positive_int("OCR_MIN_TEXT_CHARS", 40)
+        max_ocr_pages = positive_int("OCR_MAX_PAGES", 40)
+        max_pdf_pages = positive_int("PDF_MAX_PAGES", 200)
+        parts = []
+        with pymupdf.open(stream=content, filetype="pdf") as document:
+            if getattr(document, "is_encrypted", False):
+                raise ValueError("Encrypted PDFs are not supported")
+            pages_processed = int(document.page_count)
+            if pages_processed > max_pdf_pages:
+                raise ValueError(f"PDF exceeds the {max_pdf_pages}-page limit")
+            for page in document:
+                page_text = page.get_text("text") or ""
+                if len(page_text.strip()) < min_text_chars and ocr_enabled:
+                    if ocr_pages >= max_ocr_pages:
+                        raise ValueError(f"PDF exceeds the {max_ocr_pages}-page OCR limit")
+                    try:
+                        text_page = page.get_textpage_ocr(
+                            language=language,
+                            dpi=dpi,
+                            full=True,
+                        )
+                        page_text = page.get_text("text", textpage=text_page) or page_text
+                    except Exception as exc:
+                        raise RuntimeError(
+                            "PDF OCR failed; install Tesseract and the requested language data "
+                            "or set OCR_ENABLED=false"
+                        ) from exc
+                    ocr_pages += 1
+                parts.append(page_text)
+        text = "\n\n".join(parts)
     elif suffix == ".docx":
         from io import BytesIO
 
@@ -63,7 +111,14 @@ def extract_text(path: Path, content: bytes) -> str:
 
     text = text.replace("\x00", "").replace("\r\n", "\n").replace("\r", "\n")
     lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text.split("\n")]
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    normalized = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    return normalized, pages_processed, ocr_pages
+
+
+def extract_text(path: Path, content: bytes) -> str:
+    """Backward-compatible text-only extraction entry point."""
+    text, _, _ = _extract_text_with_metadata(path, content)
+    return text
 
 
 def chunk_text(text: str, *, chunk_size: int = 1200, overlap: int = 180) -> list[str]:
@@ -95,7 +150,7 @@ def chunk_text(text: str, *, chunk_size: int = 1200, overlap: int = 180) -> list
     return chunks
 
 
-def ingest_file(
+def _ingest_file(
     connection_factory,
     encoder: Encoder,
     path: Path,
@@ -128,7 +183,10 @@ def ingest_file(
     source = resolved_path.relative_to(resolved_root).as_posix()
     root_key = resolved_root.as_posix()
     source_key = f"{tenant_id}::{root_key}::{source}"
-    text = extract_text(resolved_path, content)
+    with get_tracer().start_as_current_span("ingestion.extract") as span:
+        text, pages_processed, ocr_pages = _extract_text_with_metadata(resolved_path, content)
+        span.set_attribute("ingestion.pdf_pages", pages_processed)
+        span.set_attribute("ingestion.ocr_pages", ocr_pages)
     chunks = chunk_text(text, chunk_size=chunk_size, overlap=overlap)
     if not chunks:
         raise ValueError("No extractable text found in source")
@@ -147,9 +205,14 @@ def ingest_file(
             )
             existing = cursor.fetchone()
         if existing == (digest, embedding_model, CHUNKER_VERSION) and not force:
-            return IngestionResult(source=source, status="unchanged")
+            return IngestionResult(
+                source=source, status="unchanged", pages_processed=pages_processed,
+                ocr_pages=ocr_pages, bytes_processed=len(content)
+            )
 
-        vectors = encoder.encode(chunks)
+        with get_tracer().start_as_current_span("ingestion.embed") as span:
+            vectors = encoder.encode(chunks)
+            span.set_attribute("ingestion.chunk_count", len(chunks))
         if len(vectors) != len(chunks):
             raise ValueError("Encoder returned a different number of vectors than chunks")
 
@@ -210,7 +273,110 @@ def ingest_file(
                 (source_key, root_key, digest, embedding_model, CHUNKER_VERSION, len(chunks)),
             )
             bump_tenant_index_generation(cursor, tenant_id)
-    return IngestionResult(source=source, status="indexed", chunks=len(chunks))
+    return IngestionResult(
+        source=source, status="indexed", chunks=len(chunks),
+        pages_processed=pages_processed, ocr_pages=ocr_pages, bytes_processed=len(content)
+    )
+
+
+def _record_ingestion_run(
+    connection_factory,
+    *,
+    tenant_id: str,
+    source_name: str,
+    status: str,
+    pages_processed: int = 0,
+    ocr_pages: int = 0,
+    chunks: int = 0,
+    bytes_processed: int = 0,
+    duration_ms: float = 0.0,
+    error_code: str | None = None,
+) -> None:
+    """Best-effort durable audit; do not hide the primary ingestion outcome."""
+    try:
+        with connection_factory() as conn:
+            with conn.cursor() as cursor:
+                set_tenant_context(cursor, tenant_id)
+                cursor.execute(
+                    """
+                    INSERT INTO ingestion_runs
+                        (run_id, tenant_id, source_name, status, pages_processed, ocr_pages,
+                         chunks, bytes_processed, duration_ms, error_code)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        uuid.uuid4(), tenant_id, source_name[:512], status, pages_processed,
+                        ocr_pages, chunks, bytes_processed, duration_ms, error_code,
+                    ),
+                )
+    except Exception:
+        LOGGER.exception(
+            "Could not persist ingestion audit record for source %s", source_name[:128]
+        )
+
+
+def ingest_file(
+    connection_factory,
+    encoder: Encoder,
+    path: Path,
+    root: Path,
+    *,
+    tenant_id: str,
+    embedding_model: str,
+    max_file_bytes: int = 20 * 1024 * 1024,
+    chunk_size: int = 1200,
+    overlap: int = 180,
+    force: bool = False,
+) -> IngestionResult:
+    """Run one ingestion with spans, metrics, and a tenant-scoped audit record."""
+    validate_tenant_id(tenant_id)
+    started = time.perf_counter()
+    source_name = path.name[:512]
+    extension = path.suffix.lower() or "unknown"
+    with get_tracer().start_as_current_span("ingestion.file") as span:
+        try:
+            result = _ingest_file(
+                connection_factory, encoder, path, root,
+                tenant_id=tenant_id, embedding_model=embedding_model,
+                max_file_bytes=max_file_bytes, chunk_size=chunk_size,
+                overlap=overlap, force=force,
+            )
+            duration_ms = (time.perf_counter() - started) * 1000
+            result = replace(result, duration_ms=duration_ms)
+            span.set_attribute("ingestion.status", result.status)
+            span.set_attribute("ingestion.chunk_count", result.chunks)
+            span.set_attribute("ingestion.ocr_pages", result.ocr_pages)
+            _record_ingestion_run(
+                connection_factory, tenant_id=tenant_id, source_name=result.source,
+                status=result.status, pages_processed=result.pages_processed,
+                ocr_pages=result.ocr_pages, chunks=result.chunks,
+                bytes_processed=result.bytes_processed, duration_ms=duration_ms,
+            )
+            record_ingestion_metrics(
+                status=result.status, extension=extension,
+                bytes_processed=result.bytes_processed, chunks=result.chunks,
+                ocr_pages=result.ocr_pages, duration_ms=duration_ms,
+            )
+            LOGGER.info(
+                "Ingestion %s: source=%s pages=%d ocr_pages=%d chunks=%d duration_ms=%.1f",
+                result.status, result.source, result.pages_processed, result.ocr_pages,
+                result.chunks, duration_ms,
+            )
+            return result
+        except Exception as exc:
+            duration_ms = (time.perf_counter() - started) * 1000
+            span.record_exception(exc)
+            span.set_attribute("ingestion.status", "failed")
+            _record_ingestion_run(
+                connection_factory, tenant_id=tenant_id, source_name=source_name,
+                status="failed", bytes_processed=0, duration_ms=duration_ms,
+                error_code=type(exc).__name__,
+            )
+            record_ingestion_metrics(
+                status="failed", extension=extension, bytes_processed=0,
+                chunks=0, ocr_pages=0, duration_ms=duration_ms,
+            )
+            raise
 
 
 def prune_deleted_sources(

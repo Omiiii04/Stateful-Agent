@@ -14,6 +14,7 @@ from stateful_agent.ingestion import (
     prune_deleted_sources,
 )
 from stateful_agent.retrieval_backends import BGEEncoder
+from stateful_agent.telemetry import configure_telemetry
 
 LOGGER = logging.getLogger("stateful_agent.ingest")
 
@@ -43,6 +44,7 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
+    configure_telemetry()
     logging.basicConfig(
         level=logging.INFO if args.verbose else logging.WARNING,
         format="%(levelname)s %(message)s",
@@ -89,7 +91,11 @@ def main() -> int:
                 indexed += 1
             else:
                 unchanged += 1
-            print(f"{result.status}: {result.source} ({result.chunks} chunks)")
+            print(
+                f"{result.status}: {result.source} ({result.chunks} chunks, "
+                f"{result.ocr_pages}/{result.pages_processed} OCR/pages, "
+                f"{result.duration_ms:.1f} ms)"
+            )
         except Exception:
             failed += 1
             LOGGER.exception("Failed to ingest %s", path)

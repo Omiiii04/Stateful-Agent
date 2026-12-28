@@ -1,0 +1,81 @@
+name: Scheduled RAG Evaluation
+
+on:
+  workflow_dispatch:
+    inputs:
+      framework:
+        description: Evaluation framework
+        type: choice
+        required: true
+        default: both
+        options:
+          - both
+          - ragas
+          - deepeval
+  schedule:
+    - cron: "0 3 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rag-evaluation
+  cancel-in-progress: false
+
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: stateful_agent_eval
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d stateful_agent_eval"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      DATABASE_URL: postgresql://agent_app:ci-agent-app-password@localhost:5432/stateful_agent_eval
+      EVAL_TENANT_ID: stateful_agent_eval
+      OTEL_SERVICE_NAME: stateful-agent-rag-eval
+      OCR_ENABLED: "true"
+      MODEL_PRICING_USD_PER_1M: "{}"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install evaluation dependencies
+        run: python -m pip install -e ".[dev,eval]"
+      - name: Require judge API key
+        run: test -n "$OPENAI_API_KEY" || (echo "Set the OPENAI_API_KEY repository secret to enable scheduled RAG evaluation." && exit 1)
+      - name: Initialize tenant-scoped database
+        env:
+          PGPASSWORD: postgres
+          APP_DB_PASSWORD: ci-agent-app-password
+          POSTGRES_USER: postgres
+          POSTGRES_DB: stateful_agent_eval
+          PGHOST: 127.0.0.1
+        run: |
+          psql -h 127.0.0.1 -U postgres -d stateful_agent_eval -v ON_ERROR_STOP=1 -f infra/init.sql
+          bash infra/001-create-app-role.sh
+          for migration in infra/migrations/002_tenant_rls.sql infra/migrations/003_mcp_tool_audit.sql infra/migrations/004_api_key_lifecycle.sql infra/migrations/005_ingestion_runs.sql; do
+            psql -h 127.0.0.1 -U postgres -d stateful_agent_eval -v ON_ERROR_STOP=1 -f "$migration"
+          done
+      - name: Run labeled end-to-end evaluation
+        run: |
+          FRAMEWORK="${{ github.event.inputs.framework || 'both' }}"
+          python scripts/evaluate_rag.py --framework "$FRAMEWORK" --output artifacts/rag-evaluation.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rag-evaluation
+          path: artifacts/rag-evaluation.json
+          if-no-files-found: error
+          retention-days: 30
