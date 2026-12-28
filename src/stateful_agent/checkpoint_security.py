@@ -47,6 +47,8 @@ class TenantAwareConnectionPool(ConnectionPool):
                     cursor.execute("SELECT set_config('app.tenant_id', %s, false)", (tenant_id,))
                 connection.commit()
                 yield connection
+                # Commit, or the rollback in `finally` discards the caller's writes.
+                connection.commit()
             except BaseException:
                 connection.rollback()
                 raise
